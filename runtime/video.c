@@ -1,9 +1,12 @@
 // EGA graphics card, as far as the game uses it.
 #include "machine.h"
 #include "wide.h"
+#include "blend.h"
 #include <string.h>
 
 static u8 plane[4][0x10000];
+static u32 screen_colours[16] = {0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+                                 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF};
 static u8 latch[4];
 static u8 sequencer[8], sequencer_index;
 static u8 graphics[16], graphics_index;
@@ -199,17 +202,18 @@ void video_latch_start(void)
    wide_picture_shown();
 }
 
+void video_set_colours(const u32 colours[16]) { memcpy(screen_colours, colours, sizeof screen_colours); }
+
 void video_draw(u32* pixels)
 {
    u32 colour[16];
    for (int i = 0; i < 16; i++)
    {
-      const u8 a = attribute[i], bright = (a & 0x10) ? 0x55 : 0;
-      u32 r = (a & 4 ? 0xAA : 0) + bright, g = (a & 2 ? 0xAA : 0) + bright, b = (a & 1 ? 0xAA : 0) + bright;
-      if ((a & 0x17) == 6) g = 0x55;
-      colour[i] = r << 16 | g << 8 | b;
+      const u8 a = attribute[i];
+      colour[i] = screen_colours[(a & 7) | (a & 0x10 ? 8 : 0)];
    }
-   static u8 original[SCREEN_WIDTH * SCREEN_HEIGHT], finished[WIDEST * SCREEN_HEIGHT];
+   static u8 original[SCREEN_WIDTH * SCREEN_HEIGHT];
+   static u16 finished[WIDEST * SCREEN_HEIGHT];
    u8* to = original;
    for (int y = 0; y < SCREEN_HEIGHT; y++)
       for (int x = 0; x < SCREEN_WIDTH; x++)
@@ -221,8 +225,8 @@ void video_draw(u32* pixels)
          for (int p = 0; p < 4; p++) c |= ((plane[p][o] >> bit) & 1) << p;
          *to++ = (u8)c;
       }
-   const int is_wide = wide_width() != SCREEN_WIDTH;
-   if (is_wide) wide_compose(original, finished);
-   const u8* from = is_wide ? finished : original;
-   for (int i = 0; i < wide_width() * SCREEN_HEIGHT; i++) pixels[i] = video_mode == 0x0D ? colour[from[i]] : 0;
+   const int is_used = wide_is_used(), size = wide_width() * SCREEN_HEIGHT;
+   if (is_used) wide_compose(original, finished);
+   const u32* palette = blend_palette(colour);
+   for (int i = 0; i < size; i++) pixels[i] = video_mode == 0x0D ? palette[is_used ? finished[i] : original[i]] : 0;
 }

@@ -1,5 +1,5 @@
 // Runs the game without a window, as fast as possible, and saves chosen pictures.
-// headless GAME SAVE FRAMES [key:frame:scancode_hex | shot:frame:file.ppm | adlib:file.txt | wide:width]...
+// headless GAME SAVE FRAMES [key:frame:scancode_hex | shot:frame:file.ppm | adlib:file.txt | wide:width | blend:1 | colour:number:rrggbb]...
 #include "machine.h"
 #include "wide.h"
 #include <stdio.h>
@@ -19,11 +19,16 @@ static void on_speaker(u64 t, u32 f) { (void)t, (void)f, speaker_changes++; }
 int main(int argc, char** argv)
 {
    if (argc < 4) return 2;
+   u32 colours[16] = {0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+                      0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF};
    machine_start(argv[1], argv[2], (MachineCallbacks){on_frame, on_adlib, on_speaker});
    for (int a = 4; a < argc; a++)
    {
       if (!strncmp(argv[a], "adlib:", 6)) adlib_log = fopen(argv[a] + 6, "w");
       if (!strncmp(argv[a], "wide:", 5)) wide_set_width(atoi(argv[a] + 5));
+      if (!strncmp(argv[a], "blend:", 6)) wide_set_new_colours(atoi(argv[a] + 6));
+      unsigned number, colour;
+      if (sscanf(argv[a], "colour:%u:%x", &number, &colour) == 2 && number < 16) colours[number] = colour, video_set_colours(colours);
    }
    const int frames = atoi(argv[3]);
    u64 hash = 1469598103934665603ull;

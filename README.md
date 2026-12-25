@@ -62,6 +62,8 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 - Quick save (F8), quick load (F12), rewind, pause, and fast forward while Tab is held
 - Widescreen 16:9, can be switched off in the View menu: shows more of the level at the sides, nothing is stretched. Enemies wake up a little
   earlier, so that none stands still in view. Menus and the title keep their original size.
+- Colours: the original EGA ones, two richer sets, or your own set, edited while the game runs. Dotted patterns in the
+  scenery can be blended into the colours they stand for. The drawings stay the original ones.
 - Full screen (F11), 4:3 or square pixels, smooth picture, screenshots
 - Volume, and gamepad support
 - Music played with real instruments, or as on the AdLib card (Sound menu). Each instrument can be changed.
@@ -76,6 +78,7 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 | `runtime/machine.c` | clock, interrupts, keyboard and sound ports |
 | `runtime/video.c` | the EGA card |
 | `runtime/wide.c` | the 16:9 picture, drawn from the level, tiles and sprites in the game's memory |
+| `runtime/blend.c` | finds dotted patterns in the scenery and blends them |
 | `runtime/processor.c` | the processor: carries out the original program |
 | `runtime/dos.c` | the DOS services the game uses |
 | `runtime/player.cpp` | window, sound, controls and the menu bar |
@@ -83,6 +86,7 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 | `runtime/game_files.cpp` | finds the game files in a zip or folder and checks them |
 | `runtime/inflate.c` | unpacks zip files |
 | `runtime/cheats.cpp` | the cheats |
+| `runtime/colours.cpp` | the colour sets and their editor |
 | `runtime/band.cpp` | the music with real instruments |
 
 Everything runs on one virtual clock, so the same key presses always give the same pictures.

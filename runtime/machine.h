@@ -32,6 +32,7 @@ u8 video_port_in(u16 port);
 void video_port_out(u16 port, u8 value);
 void video_latch_start(void);
 void video_draw(u32* pixels);
+void video_set_colours(const u32 colours[16]);  // what the screen shows for the 16 colours of the card
 u64 video_next_retrace(void);
 
 void dos_start(const char* game_folder, const char* save_folder);

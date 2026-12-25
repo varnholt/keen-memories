@@ -1,6 +1,8 @@
 // The 16:9 picture. The game only draws 320 pixels, but the whole level is in its memory. This draws the same
 // level again, wider, from the game's own tiles and sprites, and puts the original picture in the middle.
+// Because it knows what is scenery and what is not, it also gives the scenery its new colours.
 #include "wide.h"
+#include "blend.h"
 #include "program.h"
 #include <string.h>
 
@@ -29,16 +31,29 @@ enum { FIRST_SPRITE = 0x7C, SPRITE_TABLE_ENTRY = 18, SCORE_BOX = 0xFD };
 
 typedef struct
 {
-   u8 as_shown[SCREEN_HEIGHT][WIDEST];  // matches the original picture where the two overlap
-   u8 finished[SCREEN_HEIGHT][WIDEST];  // the same with the score box in the corner of the wide picture
+   u8 colour[SCREEN_HEIGHT][WIDEST];
+   u8 covered[SCREEN_HEIGHT][WIDEST];  // something other than scenery is here
+} Picture;
+
+typedef struct
+{
+   Picture as_shown;                       // matches the original picture where the two overlap
+   Picture finished;                       // the same with the score box in the corner of the wide picture
+   u16 scenery[SCREEN_HEIGHT][WIDEST];     // with new colours
    int original_at;                     // where the original picture starts
    int box_x, box_y, box_width, box_height;
 } Level;
 
 typedef struct { int x, y, width, height, planes, plane_size, white; } Image;  // position in the level, in pixels
-typedef struct { u8* pixels; int left, top; } Canvas;                           // the part of the level that is drawn
 
-static int width = SCREEN_WIDTH;
+// The part of the level that is drawn.
+typedef struct
+{
+   u8 *pixels, *covered;  // covered may be missing
+   int left, top, width, height, stride;
+} Canvas;
+
+static int width = SCREEN_WIDTH, new_colours;
 static Level levels[2];
 static int shown, waiting;
 
@@ -54,7 +69,16 @@ void wide_set_width(int new_width)
 
 int wide_width(void) { return width; }
 
-static void put_tile(Canvas canvas, int segment, int masked, int level_x, int level_y)
+void wide_set_new_colours(int on)
+{
+   new_colours = on;
+   memset(levels, 0, sizeof levels);
+}
+
+int wide_new_colours(void) { return new_colours; }
+int wide_is_used(void) { return width != SCREEN_WIDTH || new_colours; }
+
+static void put_tile(Canvas canvas, int segment, int masked, int covers, int level_x, int level_y)
 {
    if (!segment) return;
    const u8* mask = memory + segment * 16;
@@ -62,16 +86,17 @@ static void put_tile(Canvas canvas, int segment, int masked, int level_x, int le
    for (int row = 0; row < TILE; row++)
    {
       const int y = level_y + row - canvas.top;
-      if (y < 0 || y >= SCREEN_HEIGHT) continue;
+      if (y < 0 || y >= canvas.height) continue;
       for (int column = 0; column < TILE; column++)
       {
          const int x = level_x + column - canvas.left;
-         if (x < 0 || x >= width) continue;
+         if (x < 0 || x >= canvas.width) continue;
          const int byte = row * 2 + column / 8, bit = 7 - column % 8;
          if (masked && ((mask[byte] >> bit) & 1)) continue;
          int colour = 0;
          for (int p = 0; p < 4; p++) colour |= ((planes[p * 32 + byte] >> bit) & 1) << p;
-         canvas.pixels[y * WIDEST + x] = (u8)colour;
+         canvas.pixels[y * canvas.stride + x] = (u8)colour;
+         if (canvas.covered) canvas.covered[y * canvas.stride + x] = (u8)covers;
       }
    }
 }
@@ -84,21 +109,35 @@ static int current_tile(int tile, int next_table, int speed_table, int info)
    return get(info) & 0x7FFF;
 }
 
+typedef struct { u16 back, front; } TilePair;
+enum { NO_TILE = 0xFFFF };
+
+static TilePair tiles_at(int column, int row)
+{
+   TilePair pair = {NO_TILE, NO_TILE};
+   if (column < 0 || row < 0 || column >= get(LEVEL_WIDTH) || row >= get(LEVEL_HEIGHT)) return pair;
+   const u16 at = (u16)(get(LEVEL_ROWS + row * 2) + column * 2);
+   const int info = rd16((u16)get(LEVEL_INFO), at), front = rd16((u16)get(LEVEL_FOREGROUND), at);
+   pair.back = (u16)current_tile(rd16((u16)get(LEVEL_BACKGROUND), at), BACKGROUND_NEXT, BACKGROUND_SPEED, info);
+   if (front) pair.front = (u16)current_tile(front, FOREGROUND_NEXT, FOREGROUND_SPEED, info);
+   if (!get(BACKGROUND_TILES + 2 * pair.back)) pair.back = NO_TILE;
+   if (front && !get(FOREGROUND_TILES + 2 * pair.front)) pair.front = NO_TILE;
+   return pair;
+}
+
+// Things to collect, doors and the like are tiles too.
+static int is_scenery(int front) { return !(property(FOREGROUND_KIND, front) & ~IN_FRONT); }
+
 static void draw_tiles(Canvas canvas, int only_in_front)
 {
-   const int rows = get(LEVEL_HEIGHT), columns = get(LEVEL_WIDTH);
-   for (int row = canvas.top / TILE; row <= (canvas.top + SCREEN_HEIGHT - 1) / TILE && row < rows; row++)
-      for (int column = canvas.left < 0 ? 0 : canvas.left / TILE; column <= (canvas.left + width - 1) / TILE && column < columns; column++)
+   for (int row = canvas.top / TILE; row <= (canvas.top + canvas.height - 1) / TILE; row++)
+      for (int column = canvas.left < 0 ? 0 : canvas.left / TILE; column <= (canvas.left + canvas.width - 1) / TILE; column++)
       {
-         const u16 at = (u16)(get(LEVEL_ROWS + row * 2) + column * 2);
-         const int info = rd16((u16)get(LEVEL_INFO), at);
-         const int back = rd16((u16)get(LEVEL_BACKGROUND), at), front = rd16((u16)get(LEVEL_FOREGROUND), at);
-         if (!only_in_front)
-            put_tile(canvas, get(BACKGROUND_TILES + 2 * current_tile(back, BACKGROUND_NEXT, BACKGROUND_SPEED, info)), 0, column * TILE, row * TILE);
-         if (!front) continue;
-         const int now = current_tile(front, FOREGROUND_NEXT, FOREGROUND_SPEED, info);
-         if (!only_in_front || (property(FOREGROUND_KIND, now) & IN_FRONT))
-            put_tile(canvas, get(FOREGROUND_TILES + 2 * now), 1, column * TILE, row * TILE);
+         const TilePair pair = tiles_at(column, row);
+         const int x = column * TILE, y = row * TILE;
+         if (!only_in_front && pair.back != NO_TILE) put_tile(canvas, get(BACKGROUND_TILES + 2 * pair.back), 0, 0, x, y);
+         if (pair.front != NO_TILE && (!only_in_front || (property(FOREGROUND_KIND, pair.front) & IN_FRONT)))
+            put_tile(canvas, get(FOREGROUND_TILES + 2 * pair.front), 1, !is_scenery(pair.front), x, y);
       }
 }
 
@@ -108,17 +147,19 @@ static void put_image(Canvas canvas, Image image)
    for (int row = 0; row < image.height; row++)
    {
       const int y = image.y + row - canvas.top;
-      if (y < 0 || y >= SCREEN_HEIGHT) continue;
+      if (y < 0 || y >= canvas.height) continue;
       for (int column = 0; column < image.width; column++)
       {
          const int x = image.x + column - canvas.left;
-         if (x < 0 || x >= width) continue;
+         if (x < 0 || x >= canvas.width) continue;
          const int byte = row * (image.width / 8) + column / 8, bit = 7 - column % 8;
          const int see_through = (mask[byte] >> bit) & 1;
-         u8* pixel = &canvas.pixels[y * WIDEST + x];
+         u8* pixel = &canvas.pixels[y * canvas.stride + x];
+         const u8 before = *pixel;
          int colour = see_through ? *pixel : 0;
          for (int p = 0; p < 4 && !image.white; p++) colour |= ((mask[(p + 1) * image.plane_size + byte] >> bit) & 1) << p;
          *pixel = (u8)(image.white && !see_through ? 15 : colour);
+         if (canvas.covered && (!see_through || *pixel != before)) canvas.covered[y * canvas.stride + x] = 1;
       }
    }
 }
@@ -187,7 +228,81 @@ static void blacken_outside(Canvas canvas, Range range)
 {
    for (int x = 0; x < width; x++)
       if (canvas.left + x < range.left || canvas.left + x >= range.right)
-         for (int y = 0; y < SCREEN_HEIGHT; y++) canvas.pixels[y * WIDEST + x] = 0;
+         for (int y = 0; y < SCREEN_HEIGHT; y++) canvas.pixels[y * canvas.stride + x] = 0, canvas.covered[y * canvas.stride + x] = 1;
+}
+
+enum { SURROUNDINGS = 3, CACHED_TILES = 8192 };
+typedef struct
+{
+   TilePair tiles[SURROUNDINGS * SURROUNDINGS];  // the tile and the ones around it
+   int used;
+   u16 colours[TILE * TILE];
+} ColouredTile;
+
+// Patterns go on from tile to tile, so the new colours of a tile also depend on its neighbours.
+static void colour_tile(ColouredTile* tile)
+{
+   enum { SIZE = SURROUNDINGS * TILE };
+   u8 picture[SIZE * SIZE] = {0};
+   const Canvas canvas = {picture, NULL, 0, 0, SIZE, SIZE, SIZE};
+   for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++)
+   {
+      const int x = i % SURROUNDINGS * TILE, y = i / SURROUNDINGS * TILE;
+      if (tile->tiles[i].back != NO_TILE) put_tile(canvas, get(BACKGROUND_TILES + 2 * tile->tiles[i].back), 0, 0, x, y);
+      if (tile->tiles[i].front != NO_TILE) put_tile(canvas, get(FOREGROUND_TILES + 2 * tile->tiles[i].front), 1, 0, x, y);
+   }
+   blend_patterns(picture, SIZE, SIZE, tile->colours);
+}
+
+// Levels are built from few combinations, so each is coloured once and then found again.
+static const ColouredTile* coloured_tile(int column, int row)
+{
+   static ColouredTile cache[CACHED_TILES];
+   static int count;
+   TilePair tiles[SURROUNDINGS * SURROUNDINGS];
+   u32 slot = 0;
+   for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++)
+   {
+      tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
+      if (tiles[i].front != NO_TILE && !is_scenery(tiles[i].front)) tiles[i].front = NO_TILE;
+      slot = (slot * 31 + tiles[i].back) * 31 + tiles[i].front;
+   }
+   if (count > CACHED_TILES / 2)
+   {
+      memset(cache, 0, sizeof cache);
+      count = 0;
+   }
+   slot = (slot ^ slot >> 15) % CACHED_TILES;
+   while (cache[slot].used && memcmp(cache[slot].tiles, tiles, sizeof tiles)) slot = (slot + 1) % CACHED_TILES;
+   ColouredTile* tile = &cache[slot];
+   if (!tile->used)
+   {
+      memcpy(tile->tiles, tiles, sizeof tiles);
+      tile->used = 1;
+      count++;
+      colour_tile(tile);
+   }
+   return tile;
+}
+
+static void colour_scenery(Level* level, int left, int top)
+{
+   memset(level->scenery, 0, sizeof level->scenery);
+   for (int row = top / TILE; row <= (top + SCREEN_HEIGHT - 1) / TILE; row++)
+      for (int column = left < 0 ? 0 : left / TILE; column <= (left + width - 1) / TILE; column++)
+      {
+         const ColouredTile* tile = coloured_tile(column, row);
+         for (int i = 0; i < TILE * TILE; i++)
+         {
+            const int x = column * TILE + i % TILE - left, y = row * TILE + i / TILE - top;
+            if (x >= 0 && x < width && y >= 0 && y < SCREEN_HEIGHT) level->scenery[y][x] = tile->colours[i];
+         }
+      }
+}
+
+static Canvas canvas_of(Picture* picture, int left, int top)
+{
+   return (Canvas){picture->colour[0], picture->covered[0], left, top, width, SCREEN_HEIGHT, WIDEST};
 }
 
 // Enemies must move before they come into the wide view. The attract mode is left alone, because its
@@ -212,22 +327,27 @@ static void wake_objects(int left_tile, int right_tile)
 
 void wide_remember_level(void)
 {
-   if (width == SCREEN_WIDTH || !get(LEVEL_BACKGROUND) || !get(LEVEL_FOREGROUND) || !get(LEVEL_INFO)) return;
+   if (!wide_is_used() || !get(LEVEL_BACKGROUND) || !get(LEVEL_FOREGROUND) || !get(LEVEL_INFO)) return;
    Level* level = &levels[waiting = !shown];
    const int scroll = get(CAMERA_X) / UNITS_PER_PIXEL;
    const int camera_x = (scroll & ~7) | (scroll & get(SMOOTH_SCROLL_MASK) & 7), camera_y = get(CAMERA_Y) / UNITS_PER_PIXEL;
    const Range range = visible_range();
    int left = camera_x - (width - SCREEN_WIDTH) / 2;
-   if (range.right - range.left < width) left = (range.left + range.right - width) / 2;
+   if (width == SCREEN_WIDTH) left = camera_x;
+   else if (range.right - range.left < width) left = (range.left + range.right - width) / 2;
    else if (left < range.left) left = range.left;
    else if (left > range.right - width) left = range.right - width;
    level->original_at = camera_x - left;
 
-   const Canvas as_shown = {level->as_shown[0], left, camera_y}, finished = {level->finished[0], left, camera_y};
+   const Canvas as_shown = canvas_of(&level->as_shown, left, camera_y), finished = canvas_of(&level->finished, left, camera_y);
    draw_level(as_shown, 1);
    draw_level(finished, 0);
-   blacken_outside(as_shown, range);
-   blacken_outside(finished, range);
+   if (width != SCREEN_WIDTH)
+   {
+      blacken_outside(as_shown, range);
+      blacken_outside(finished, range);
+   }
+   if (new_colours) colour_scenery(level, left, camera_y);
    level->box_width = 0;
    for (int sprite = get(SPRITE_LAYERS + 2 * LAYER_IN_FRONT_OF_TILES), n = 0; sprite && n < SPRITE_LIMIT; n++, sprite = get(sprite + SPRITE_NEXT))
       if (get(sprite + SPRITE_NUMBER) == SCORE_BOX)
@@ -237,7 +357,7 @@ void wide_remember_level(void)
          box.x -= level->original_at;
          put_image(finished, box);
       }
-   wake_objects(left / TILE, (left + width - 1) / TILE);
+   if (width != SCREEN_WIDTH) wake_objects(left / TILE, (left + width - 1) / TILE);
 }
 
 void wide_picture_shown(void) { shown = waiting; }
@@ -247,11 +367,20 @@ static int matches(const Level* level, const u8* original, int x, int y, int col
    int same = 0, all = 0;
    for (int row = y < 0 ? 0 : y; row < y + rows && row < SCREEN_HEIGHT; row++)
       for (int column = x < 0 ? 0 : x; column < x + columns && column < SCREEN_WIDTH; column++, all++)
-         same += original[row * SCREEN_WIDTH + column] == level->as_shown[row][level->original_at + column];
+         same += original[row * SCREEN_WIDTH + column] == level->as_shown.colour[row][level->original_at + column];
    return same * 100 >= all * percent;
 }
 
-void wide_compose(const u8* original, u8* finished)
+// Whether the original picture shows the level here, and not a window or text above it.
+static int shows_level(const Level* level, const u8* original, int x, int y)
+{
+   for (int row = y ? y - 1 : 0; row <= y + 1 && row < SCREEN_HEIGHT; row++)
+      for (int column = x ? x - 1 : 0; column <= x + 1 && column < SCREEN_WIDTH; column++)
+         if (original[row * SCREEN_WIDTH + column] != level->as_shown.colour[row][level->original_at + column]) return 0;
+   return 1;
+}
+
+void wide_compose(const u8* original, u16* finished)
 {
    const Level* level = &levels[shown];
    // Menus, the title and the story are not the level. Then the sides stay black.
@@ -260,17 +389,16 @@ void wide_compose(const u8* original, u8* finished)
    const int at = in_level ? level->original_at : (width - SCREEN_WIDTH) / 2;
    // A window over the score box must stay whole, so the box only moves while it is in plain view.
    const int move_box = in_level && matches(level, original, level->box_x - at, level->box_y, level->box_width, level->box_height, 100);
+   const Picture* wanted = move_box ? &level->finished : &level->as_shown;
    for (int y = 0; y < SCREEN_HEIGHT; y++)
-      for (int x = 0; x < width; x++)
+      for (int x = 0; x < width; x++, finished++)
       {
-         const u8 wanted = !in_level ? 0 : move_box ? level->finished[y][x] : level->as_shown[y][x];
          const int inside = x - at;
-         u8 colour = wanted;
-         if (inside >= 0 && inside < SCREEN_WIDTH)
-         {
-            colour = original[y * SCREEN_WIDTH + inside];
-            if (move_box && colour == level->as_shown[y][x]) colour = wanted;
-         }
-         *finished++ = colour;
+         const int is_original = inside >= 0 && inside < SCREEN_WIDTH;
+         const u8 colour = is_original ? original[y * SCREEN_WIDTH + inside] : 0;
+         *finished = colour;
+         if (!in_level || (is_original && colour != level->as_shown.colour[y][x])) continue;
+         *finished = wanted->colour[y][x];
+         if (new_colours && !wanted->covered[y][x] && (!is_original || shows_level(level, original, inside, y))) *finished = level->scenery[y][x];
       }
 }

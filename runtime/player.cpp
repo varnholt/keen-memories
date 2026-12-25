@@ -6,6 +6,7 @@ extern "C"
 }
 #include "band.h"
 #include "cheats.h"
+#include "colours.h"
 #include "game_files.h"
 #include "opl3.h"
 #include "setup.h"
@@ -37,6 +38,8 @@ struct Settings
    bool real_instruments = true;
    bool fullscreen = false;
    bool wide = true;
+   int colour_set = 0;
+   bool blend_dots = false;
    bool square_pixels = false;
    bool smooth = false;
    bool skip_start_screen = true;
@@ -200,6 +203,8 @@ void each_setting(Visit visit)
    visit("real_instruments", settings.real_instruments);
    visit("fullscreen", settings.fullscreen);
    visit("wide", settings.wide);
+   visit("colour_set", settings.colour_set);
+   visit("blend_dots", settings.blend_dots);
    visit("square_pixels", settings.square_pixels);
    visit("smooth", settings.smooth);
    visit("skip_start_screen", settings.skip_start_screen);
@@ -415,6 +420,12 @@ void apply_picture_width()
    if (width != wide_width()) wide_set_width(width);
 }
 
+void apply_colours()
+{
+   colours_use(settings.colour_set);
+   if (settings.blend_dots != (wide_new_colours() != 0)) wide_set_new_colours(settings.blend_dots);
+}
+
 void draw_picture(float top)
 {
    int width = 0, height = 0;
@@ -484,6 +495,15 @@ void view_menu()
    ImGui::MenuItem("Smooth picture", nullptr, &settings.smooth);
    ImGui::Separator();
    if (ImGui::MenuItem("Save a screenshot")) save_screenshot();
+   ImGui::EndMenu();
+}
+
+void colour_menu()
+{
+   if (!ImGui::BeginMenu("Colours")) return;
+   colours_menu(settings.colour_set);
+   ImGui::Separator();
+   ImGui::MenuItem("Blend dotted scenery", nullptr, &settings.blend_dots);
    ImGui::EndMenu();
 }
 
@@ -571,6 +591,7 @@ float draw_interface()
       game_menu();
       cheat_menu();
       view_menu();
+      colour_menu();
       sound_menu();
       help_menu();
       if (paused) ImGui::TextColored(ImVec4(1, 0.8f, 0.2f, 1), "Paused");
@@ -578,6 +599,7 @@ float draw_interface()
       ImGui::EndMainMenuBar();
    }
    instrument_window();
+   colours_window(settings.colour_set);
    if (SDL_GetTicks() < message_until)
    {
       ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x / 2, ImGui::GetIO().DisplaySize.y - 20), ImGuiCond_Always, ImVec2(0.5f, 1));
@@ -703,6 +725,7 @@ void run_one_frame()
 {
    static int frames;
    apply_picture_width();
+   apply_colours();
    if (!machine_run_frame()) running = false;
    make_sound(clock_now);
    cheats_apply();
@@ -786,6 +809,7 @@ int main(int, char**)
    ImGui_ImplSDLRenderer3_Init(renderer);
 
    load_instruments();
+   colours_load(in_save_folder("colours.ini"));
    if (settings.real_instruments) set_real_instruments(true);
    fail_handler = on_fail;
    if (game_files_complete(original_folder))

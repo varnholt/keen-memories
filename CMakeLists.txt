@@ -8,8 +8,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_library(keen4 STATIC
-   runtime/program.c runtime/machine.c runtime/video.c runtime/dos.c runtime/wide.c runtime/processor.c)
+   runtime/program.c runtime/machine.c runtime/video.c runtime/dos.c runtime/wide.c runtime/blend.c runtime/processor.c)
 target_include_directories(keen4 PUBLIC runtime)
+if(UNIX AND NOT EMSCRIPTEN)
+   target_link_libraries(keen4 PUBLIC m)
+endif()
 
 add_executable(headless runtime/headless.c)
 target_link_libraries(headless keen4)
@@ -35,7 +38,7 @@ if(BUILD_PLAYER)
    target_include_directories(interface PUBLIC ${IMGUI} ${IMGUI}/backends ${DEPENDENCIES}/opl3 ${DEPENDENCIES}/tsf)
    target_link_libraries(interface PUBLIC SDL3::SDL3-static)
 
-   set(PLAYER runtime/player.cpp runtime/setup.cpp runtime/game_files.cpp runtime/inflate.c runtime/cheats.cpp runtime/band.cpp)
+   set(PLAYER runtime/player.cpp runtime/setup.cpp runtime/game_files.cpp runtime/inflate.c runtime/cheats.cpp runtime/colours.cpp runtime/band.cpp)
    set(INSTRUMENTS ${DEPENDENCIES}/gugs/GeneralUser-GS.sf2)
    set(FONT ${IMGUI}/misc/fonts/Roboto-Medium.ttf)
 endif()
