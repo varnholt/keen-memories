@@ -1,0 +1,113 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The game's own demos, played for almost three minutes. Every build must draw exactly the same pictures.
+  CHECK: original build/check 12000 key:300:39 key:320:b9
+  EXPECTED: 3818dc05495d7e79
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            result: Keen4
+            run: build/headless.exe
+          - name: steam-deck
+            os: ubuntu-24.04
+            result: Keen4-steam-deck.tar.gz
+            run: build/headless
+          - name: web
+            os: ubuntu-24.04
+            result: build/Keen4.html
+            run: node build/headless.js
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Keep the libraries between builds
+        uses: actions/cache@v4
+        with:
+          path: build/deps
+          key: libraries-${{ matrix.name }}-${{ hashFiles('tools/prepare.py') }}
+
+      # The game is only used for the check below. It does not become part of the result.
+      - name: Get the libraries and the game
+        run: python tools/prepare.py libraries game
+
+      - name: Set up the Windows compiler
+        if: matrix.name == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Set up the web compiler
+        if: matrix.name == 'web'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 6.0.1
+
+      - name: Set up Ninja
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      # SDL finds these when it is configured and loads them when the game starts.
+      - name: Get the libraries for picture, sound and controls
+        if: matrix.name == 'steam-deck'
+        run: >
+          sudo apt-get install -y libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev
+          libwayland-dev libxkbcommon-dev libdecor-0-dev libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev
+
+      - name: Configure
+        run: |
+          case "${{ matrix.name }}" in
+            windows) cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ;;
+            steam-deck) cmake -S . -B build -G Ninja ;;
+            web) emcmake cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ;;
+          esac
+
+      - name: Build
+        run: cmake --build build --target player headless
+
+      - name: Play the demos and compare the pictures
+        run: |
+          mkdir -p build/check
+          ${{ matrix.run }} $CHECK | tee result.txt
+          grep -q "picture hash $EXPECTED" result.txt
+
+      # The download is a zip file, which forgets that Keen4 is a program. The archive inside remembers it.
+      - name: Pack for the Steam Deck
+        if: matrix.name == 'steam-deck'
+        run: tar -czf ${{ matrix.result }} Keen4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keen4-${{ matrix.name }}
+          path: ${{ matrix.result }}
+          if-no-files-found: error
+          retention-days: 30

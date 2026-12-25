@@ -1,0 +1,8 @@
+# Original game files and everything derived from them stay out of the repository.
+/original/
+/build/
+/save/
+/tests/
+/Keen4/
+__pycache__/
+painted/
