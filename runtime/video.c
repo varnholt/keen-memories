@@ -199,12 +199,12 @@ void video_latch_start(void)
 {
    shown_start = (u16)(crtc[12] << 8 | crtc[13]);
    shown_pan = attribute[19] & 7;
-   wide_picture_shown();
+   wide_picture_shown(clock_now);
 }
 
 void video_set_colours(const u32 colours[16]) { memcpy(screen_colours, colours, sizeof screen_colours); }
 
-void video_draw(u32* pixels)
+static const u32* current_palette(void)
 {
    u32 colour[16];
    for (int i = 0; i < 16; i++)
@@ -212,6 +212,20 @@ void video_draw(u32* pixels)
       const u8 a = attribute[i];
       colour[i] = screen_colours[(a & 7) | (a & 0x10 ? 8 : 0)];
    }
+   return blend_palette(colour);
+}
+
+int video_draw_between(u64 time, u32* pixels)
+{
+   static u16 finished[WIDEST * SCREEN_HEIGHT * FINER * FINER];
+   if (video_mode != 0x0D || !wide_compose_between(time, finished)) return 0;
+   const u32* palette = current_palette();
+   for (int i = 0; i < wide_width() * SCREEN_HEIGHT * FINER * FINER; i++) pixels[i] = palette[finished[i]];
+   return 1;
+}
+
+void video_draw(u32* pixels)
+{
    static u8 original[SCREEN_WIDTH * SCREEN_HEIGHT];
    static u16 finished[WIDEST * SCREEN_HEIGHT];
    u8* to = original;
@@ -227,6 +241,6 @@ void video_draw(u32* pixels)
       }
    const int is_used = wide_is_used(), size = wide_width() * SCREEN_HEIGHT;
    if (is_used) wide_compose(original, finished);
-   const u32* palette = blend_palette(colour);
+   const u32* palette = current_palette();
    for (int i = 0; i < size; i++) pixels[i] = video_mode == 0x0D ? palette[is_used ? finished[i] : original[i]] : 0;
 }

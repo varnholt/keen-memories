@@ -4,6 +4,7 @@
 #include "wide.h"
 #include "blend.h"
 #include "program.h"
+#include <stdlib.h>
 #include <string.h>
 
 enum
@@ -26,8 +27,8 @@ enum
 enum { BACKGROUND_SPEED = 0x192, BACKGROUND_NEXT = 0x6A2, FOREGROUND_NEXT = 0x3942, FOREGROUND_KIND = 0x44A6, FOREGROUND_SPEED = 0x500A, IN_FRONT = 0x80 };
 enum { SPRITE_X = 0, SPRITE_Y = 2, SPRITE_WIDTH = 4, SPRITE_HEIGHT = 6, SPRITE_NUMBER = 8, SPRITE_START = 10, SPRITE_PLANE_SIZE = 12, SPRITE_WHITE = 14, SPRITE_NEXT = 30 };
 enum { OBJECT_ACTIVE = 2, OBJECT_REACT = 4, OBJECT_X = 10, OBJECT_Y = 12, OBJECT_SHAPE = 0x1E, OBJECT_LAYER = 0x20, OBJECT_TILE_LEFT = 0x2C,
-       OBJECT_TILE_TOP = 0x2E, OBJECT_TILE_RIGHT = 0x30, OBJECT_TILE_BOTTOM = 0x32, OBJECT_NEXT = 0x48 };
-enum { FIRST_SPRITE = 0x7C, SPRITE_TABLE_ENTRY = 18, SCORE_BOX = 0xFD };
+       OBJECT_TILE_TOP = 0x2E, OBJECT_TILE_RIGHT = 0x30, OBJECT_TILE_BOTTOM = 0x32, OBJECT_SPRITE = 0x46, OBJECT_NEXT = 0x48 };
+enum { FIRST_SPRITE = 0x7C, SPRITE_TABLE_ENTRY = 18, SCORE_BOX = 0xFD, DEMO_SIGN = 0x81 };
 
 typedef struct
 {
@@ -53,7 +54,7 @@ typedef struct
    int left, top, width, height, stride;
 } Canvas;
 
-static int width = SCREEN_WIDTH, new_colours;
+static int width = SCREEN_WIDTH, new_colours, smooth_motion;
 static Level levels[2];
 static int shown, waiting;
 
@@ -76,7 +77,8 @@ void wide_set_new_colours(int on)
 }
 
 int wide_new_colours(void) { return new_colours; }
-int wide_is_used(void) { return width != SCREEN_WIDTH || new_colours; }
+void wide_set_smooth_motion(int on) { smooth_motion = on; }
+int wide_is_used(void) { return width != SCREEN_WIDTH || new_colours || smooth_motion; }
 
 static void put_tile(Canvas canvas, int segment, int masked, int covers, int level_x, int level_y)
 {
@@ -255,15 +257,13 @@ static void colour_tile(ColouredTile* tile)
 }
 
 // Levels are built from few combinations, so each is coloured once and then found again.
-static const ColouredTile* coloured_tile(int column, int row)
+static const ColouredTile* coloured_tile(TilePair tiles[SURROUNDINGS * SURROUNDINGS])
 {
    static ColouredTile cache[CACHED_TILES];
    static int count;
-   TilePair tiles[SURROUNDINGS * SURROUNDINGS];
    u32 slot = 0;
    for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++)
    {
-      tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
       if (tiles[i].front != NO_TILE && !is_scenery(tiles[i].front)) tiles[i].front = NO_TILE;
       slot = (slot * 31 + tiles[i].back) * 31 + tiles[i].front;
    }
@@ -273,11 +273,11 @@ static const ColouredTile* coloured_tile(int column, int row)
       count = 0;
    }
    slot = (slot ^ slot >> 15) % CACHED_TILES;
-   while (cache[slot].used && memcmp(cache[slot].tiles, tiles, sizeof tiles)) slot = (slot + 1) % CACHED_TILES;
+   while (cache[slot].used && memcmp(cache[slot].tiles, tiles, sizeof cache[slot].tiles)) slot = (slot + 1) % CACHED_TILES;
    ColouredTile* tile = &cache[slot];
    if (!tile->used)
    {
-      memcpy(tile->tiles, tiles, sizeof tiles);
+      memcpy(tile->tiles, tiles, sizeof tile->tiles);
       tile->used = 1;
       count++;
       colour_tile(tile);
@@ -291,7 +291,9 @@ static void colour_scenery(Level* level, int left, int top)
    for (int row = top / TILE; row <= (top + SCREEN_HEIGHT - 1) / TILE; row++)
       for (int column = left < 0 ? 0 : left / TILE; column <= (left + width - 1) / TILE; column++)
       {
-         const ColouredTile* tile = coloured_tile(column, row);
+         TilePair tiles[SURROUNDINGS * SURROUNDINGS];
+         for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
+         const ColouredTile* tile = coloured_tile(tiles);
          for (int i = 0; i < TILE * TILE; i++)
          {
             const int x = column * TILE + i % TILE - left, y = row * TILE + i / TILE - top;
@@ -323,6 +325,255 @@ static void wake_objects(int left_tile, int right_tile)
    const int sleep_left = left_tile > SLEEP_MARGIN ? left_tile - SLEEP_MARGIN : 0;
    if (sleep_left < get(SLEEP_LEFT)) set(SLEEP_LEFT, sleep_left);
    if (right_tile + SLEEP_MARGIN > get(SLEEP_RIGHT)) set(SLEEP_RIGHT, right_tile + SLEEP_MARGIN);
+}
+
+// --- smooth motion ------------------------------------------------------------------------
+// The game moves everything 35 times a second at most. To move with every picture of the screen, this keeps
+// the last moments of the level and draws the positions between two of them, a moment later than the game.
+enum
+{
+   MOMENTS = 4, PLACED_LIMIT = 400, JUMP = 48 * UNITS_PER_PIXEL, TILE_MARGIN = 5, TILE_COLUMNS = WIDEST / TILE + 2 + 2 * TILE_MARGIN,
+   TILE_ROWS = SCREEN_HEIGHT / TILE + 2 + 2 * TILE_MARGIN, FINE_TILE = TILE * FINER, STILL_AFTER = CLOCK_RATE / 6, PLAIN_LIMIT = SCREEN_WIDTH * SCREEN_HEIGHT / 50
+};
+
+typedef struct
+{
+   int owner;           // tells which image it is in the next moment
+   int layer;
+   int from_x, from_y;  // the owner's place, in units
+   int at_x, at_y;      // where the first visible column and row belong, in units
+   int shift;           // the empty columns in front of them
+   Image image;
+} Placed;
+
+// Something that belongs to the screen and not to the level. The game moves it after the camera, in rough steps.
+typedef struct { int is_shown, x, y, shift; Image image; } Overlay;  // x and y are places on the screen, in pixels
+
+typedef struct
+{
+   u64 time;
+   int left, top;  // in units
+   Range range;
+   int first_column, first_row;
+   TilePair tiles[TILE_ROWS][TILE_COLUMNS];
+   int count;
+   Placed placed[PLACED_LIMIT];
+   Overlay score_box, demo_sign;
+} Moment;
+
+static Moment moments[MOMENTS];  // a ring, newest at newest_moment
+static int newest_moment, moments_known, moment_waiting, level_in_plain_view;
+
+static Moment* moment_before(int back) { return &moments[(newest_moment - back + MOMENTS) % MOMENTS]; }
+
+static int object_of_sprite(int sprite)
+{
+   int object = get(PLAYER);
+   for (int n = 0; object && n < OBJECT_LIMIT; n++, object = get(object + OBJECT_NEXT))
+      if (get(object + OBJECT_ACTIVE) && get(object + OBJECT_SPRITE) == sprite && get(object + OBJECT_SHAPE) == get(sprite + SPRITE_NUMBER)) return object;
+   return 0;
+}
+
+// Images exist in four versions, each two pixels further right, because the card could only place whole bytes.
+static int shift_of_image(int shape, int start)
+{
+   const u16 segment = (u16)get(SPRITE_IMAGES + 2 * shape);
+   for (int shift = 6; shift; shift -= 2)
+      if (rd16(segment, (u16)shift) == start && rd16(segment, 0) != start) return shift;
+   return 0;
+}
+
+static void place(Moment* moment, int layer, int sprite, int object, Image image)
+{
+   if (moment->count == PLACED_LIMIT) return;
+   Placed* placed = &moment->placed[moment->count++];
+   const int shape = object ? get(object + OBJECT_SHAPE) : get(sprite + SPRITE_NUMBER);
+   const int shift = shift_of_image(shape, image.planes - get(SPRITE_IMAGES + 2 * shape) * 16);
+   *placed = (Placed){object ? object : sprite, layer, 0, 0, (image.x + shift) * UNITS_PER_PIXEL, image.y * UNITS_PER_PIXEL, shift, image};
+   if (object)
+   {
+      // The object knows its place more exactly than the image shows it.
+      const u16 table = (u16)get(SPRITE_TABLE_SEGMENT), entry = (u16)((shape - FIRST_SPRITE) * SPRITE_TABLE_ENTRY);
+      const int exact_x = (u16)(get(object + OBJECT_X) + rd16(table, entry + 4)), exact_y = (u16)(get(object + OBJECT_Y) + rd16(table, entry + 6));
+      if (exact_x >= placed->at_x && exact_x < placed->at_x + 2 * UNITS_PER_PIXEL) placed->at_x = exact_x;
+      if (exact_y >= placed->at_y && exact_y < placed->at_y + UNITS_PER_PIXEL) placed->at_y = exact_y;
+      placed->from_x = get(object + OBJECT_X), placed->from_y = get(object + OBJECT_Y);
+   }
+   else
+      placed->from_x = placed->at_x, placed->from_y = placed->at_y;
+}
+
+static Overlay overlay_at(int x, int y, int shift, Image image, Overlay before)
+{
+   enum { ROUGHNESS = 2 };
+   const int is_same = before.is_shown && abs(x - before.x) <= ROUGHNESS && abs(y - before.y) <= ROUGHNESS;
+   return (Overlay){1, is_same ? before.x : x, is_same ? before.y : y, shift, image};
+}
+
+static void remember_moment(int left, int top, Range range)
+{
+   newest_moment = (newest_moment + 1) % MOMENTS;
+   Moment* moment = &moments[newest_moment];
+   const Overlay score_box = moment_before(1)->score_box, demo_sign = moment_before(1)->demo_sign;
+   moment_waiting = 1;
+   moment->left = left, moment->top = top, moment->range = range, moment->count = 0;
+   moment->first_column = (left >> 8) - TILE_MARGIN, moment->first_row = (top >> 8) - TILE_MARGIN;
+   for (int row = 0; row < TILE_ROWS; row++)
+      for (int column = 0; column < TILE_COLUMNS; column++) moment->tiles[row][column] = tiles_at(moment->first_column + column, moment->first_row + row);
+   moment->score_box.is_shown = moment->demo_sign.is_shown = 0;
+   for (int layer = 0; layer < LAYERS; layer++)
+   {
+      int object = get(PLAYER), sprite = get(SPRITE_LAYERS + 2 * layer);
+      for (int n = 0; object && n < OBJECT_LIMIT; n++, object = get(object + OBJECT_NEXT))
+      {
+         Image image;
+         if (!get(object + OBJECT_ACTIVE) && get(object + OBJECT_LAYER) == layer && image_of_sleeper(object, &image)) place(moment, layer, 0, object, image);
+      }
+      for (int n = 0; sprite && n < SPRITE_LIMIT; n++, sprite = get(sprite + SPRITE_NEXT))
+      {
+         const Image image = image_of_sprite(sprite);
+         const int number = get(sprite + SPRITE_NUMBER), shift = shift_of_image(number, get(sprite + SPRITE_START));
+         const int x = image.x - get(CAMERA_X) / UNITS_PER_PIXEL, y = image.y - get(CAMERA_Y) / UNITS_PER_PIXEL;
+         // The box sits in the corner of the wide picture, the sign in the middle.
+         if (number == SCORE_BOX) moment->score_box = overlay_at(x + shift, y, shift, image, score_box);
+         else if (number == DEMO_SIGN) moment->demo_sign = overlay_at(x + shift + (width - SCREEN_WIDTH) / 2, y, shift, image, demo_sign);
+         else place(moment, layer, sprite, object_of_sprite(sprite), image);
+      }
+   }
+}
+
+typedef struct { u16* pixels; int left, top, width, height; } FineCanvas;  // everything FINER times larger
+
+static void put_fine_pixel(FineCanvas canvas, int x, int y, u16 colour)
+{
+   for (int row = y < 0 ? 0 : y; row < y + FINER && row < canvas.height; row++)
+      for (int column = x < 0 ? 0 : x; column < x + FINER && column < canvas.width; column++) canvas.pixels[row * canvas.width + column] = colour;
+}
+
+static void put_fine_tile(FineCanvas canvas, const u16* colours, const u8* mask, int left, int top)
+{
+   const int x = left - canvas.left, y = top - canvas.top;
+   for (int i = 0; i < TILE * TILE; i++)
+      if (!mask || !((mask[i / 8] >> (7 - i % 8)) & 1)) put_fine_pixel(canvas, x + i % TILE * FINER, y + i / TILE * FINER, colours[i]);
+}
+
+static void tile_colours(const u8* planes, u16 colours[TILE * TILE])
+{
+   for (int i = 0; i < TILE * TILE; i++)
+   {
+      colours[i] = 0;
+      for (int p = 0; p < 4; p++) colours[i] |= (u16)(((planes[p * 32 + i / 8] >> (7 - i % 8)) & 1) << p);
+   }
+}
+
+static void draw_fine_tiles(FineCanvas canvas, const Moment* moment, int only_in_front)
+{
+   for (int row = 1; row < TILE_ROWS - 1; row++)
+      for (int column = 1; column < TILE_COLUMNS - 1; column++)
+      {
+         const int x = (moment->first_column + column) * FINE_TILE, y = (moment->first_row + row) * FINE_TILE;
+         if (x <= canvas.left - FINE_TILE || y <= canvas.top - FINE_TILE || x >= canvas.left + canvas.width || y >= canvas.top + canvas.height) continue;
+         const TilePair pair = moment->tiles[row][column];
+         const int has_front = pair.front != NO_TILE;
+         if (only_in_front && (!has_front || !(property(FOREGROUND_KIND, pair.front) & IN_FRONT))) continue;
+         u16 colours[TILE * TILE];
+         const u16* scenery = NULL;
+         if (new_colours)
+         {
+            TilePair around[SURROUNDINGS * SURROUNDINGS];
+            for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) around[i] = moment->tiles[row + i / SURROUNDINGS - 1][column + i % SURROUNDINGS - 1];
+            scenery = coloured_tile(around)->colours;
+         }
+         if (!only_in_front)
+         {
+            if (!scenery && pair.back != NO_TILE) tile_colours(memory + get(BACKGROUND_TILES + 2 * pair.back) * 16, colours);
+            if (scenery || pair.back != NO_TILE) put_fine_tile(canvas, scenery ? scenery : colours, NULL, x, y);
+         }
+         if (!has_front || (scenery && !only_in_front && is_scenery(pair.front))) continue;
+         const u8* mask = memory + get(FOREGROUND_TILES + 2 * pair.front) * 16;
+         if (!scenery || !is_scenery(pair.front)) scenery = NULL, tile_colours(mask + 32, colours);
+         put_fine_tile(canvas, scenery ? scenery : colours, mask, x, y);
+      }
+}
+
+static void put_fine_image(FineCanvas canvas, Image image, int left, int top)
+{
+   const u8* mask = memory + image.planes;
+   for (int row = 0; row < image.height; row++)
+      for (int column = 0; column < image.width; column++)
+      {
+         const int x = left + column * FINER - canvas.left, y = top + row * FINER - canvas.top;
+         const int byte = row * (image.width / 8) + column / 8, bit = 7 - column % 8;
+         if (((mask[byte] >> bit) & 1) || x <= -FINER || y <= -FINER || x >= canvas.width || y >= canvas.height) continue;
+         int colour = image.white ? 15 : 0;
+         for (int p = 0; p < 4 && !image.white; p++) colour |= ((mask[(p + 1) * image.plane_size + byte] >> bit) & 1) << p;
+         put_fine_pixel(canvas, x, y, (u16)colour);
+      }
+}
+
+static int between(int from, int to, int part, int whole)
+{
+   const int way = to - from;
+   return way > JUMP || way < -JUMP ? from : from + (int)((long long)way * part / whole);
+}
+
+static int fine(int units) { return units * FINER >> 4; }
+
+static const Placed* find_placed(const Moment* moment, const Placed* wanted)
+{
+   for (int i = 0; i < moment->count; i++)
+      if (moment->placed[i].owner == wanted->owner && moment->placed[i].layer == wanted->layer) return &moment->placed[i];
+   return NULL;
+}
+
+int wide_compose_between(u64 time, u16* finished)
+{
+   // How late to draw, so that the next moment is always known already.
+   static u64 delay;
+   if (!smooth_motion || !level_in_plain_view || moments_known < 3) return 0;
+   const int skip = moment_waiting;
+   const Moment *newest = moment_before(skip), *previous = moment_before(skip + 1);
+   if (time > newest->time + STILL_AFTER) return 0;
+   const u64 step = newest->time - previous->time;
+   delay = step > delay ? step : delay - (delay - step) / 32;
+   if (delay > STILL_AFTER) delay = STILL_AFTER;
+   time -= delay;
+   const Moment *from = newest, *to = newest;
+   for (int back = skip + 1; back < moments_known && from->time > time; back++) to = from, from = moment_before(back);
+   int whole = (int)(to->time - from->time), part = time > from->time ? (int)(time - from->time) : 0;
+   if (part > whole) part = whole;
+   if (!whole) whole = 1;
+   const int cut = to->left - from->left > JUMP || from->left - to->left > JUMP || to->top - from->top > JUMP || from->top - to->top > JUMP;
+   if (cut) part = 0;
+
+   const int left = between(from->left, to->left, part, whole), top = between(from->top, to->top, part, whole);
+   const FineCanvas canvas = {finished, fine(left), fine(top), width * FINER, SCREEN_HEIGHT * FINER};
+   memset(finished, 0, sizeof *finished * (size_t)(canvas.width * canvas.height));
+   draw_fine_tiles(canvas, from, 0);
+   for (int i = 0, layer = 0; layer < LAYERS; layer++)
+   {
+      if (layer == LAYER_IN_FRONT_OF_TILES) draw_fine_tiles(canvas, from, 1);
+      for (; i < from->count && from->placed[i].layer == layer; i++)
+      {
+         const Placed *placed = &from->placed[i], *next = find_placed(to, placed);
+         int x = placed->at_x, y = placed->at_y;
+         if (next && abs(next->from_x - placed->from_x) <= JUMP && abs(next->from_y - placed->from_y) <= JUMP)
+         {
+            x += between(placed->from_x, next->from_x, part, whole) - placed->from_x;
+            y += between(placed->from_y, next->from_y, part, whole) - placed->from_y;
+         }
+         put_fine_image(canvas, placed->image, fine(x) - placed->shift * FINER, fine(y));
+      }
+   }
+   if (width != SCREEN_WIDTH)
+      for (int x = 0; x < canvas.width; x++)
+         if (canvas.left + x < from->range.left * FINER || canvas.left + x >= from->range.right * FINER)
+            for (int y = 0; y < canvas.height; y++) finished[y * canvas.width + x] = 0;
+   const Overlay overlays[] = {from->demo_sign, from->score_box};
+   for (int i = 0; i < 2; i++)
+      if (overlays[i].is_shown)
+         put_fine_image(canvas, overlays[i].image, canvas.left + (overlays[i].x - overlays[i].shift) * FINER, canvas.top + overlays[i].y * FINER);
+   return 1;
 }
 
 void wide_remember_level(void)
@@ -358,9 +609,25 @@ void wide_remember_level(void)
          put_image(finished, box);
       }
    if (width != SCREEN_WIDTH) wake_objects(left / TILE, (left + width - 1) / TILE);
+   if (smooth_motion)
+   {
+      // Where the wide picture is free to follow the camera, take the camera's exact place. The card shows a rougher one.
+      const int margin = (width - SCREEN_WIDTH) / 2, is_free = left == camera_x - margin;
+      const int exact_left = is_free ? get(CAMERA_X) - margin * UNITS_PER_PIXEL : left * UNITS_PER_PIXEL;
+      remember_moment(exact_left, get(CAMERA_Y), range);
+   }
 }
 
-void wide_picture_shown(void) { shown = waiting; }
+void wide_picture_shown(u64 time)
+{
+   shown = waiting;
+   if (!moment_waiting) return;
+   moment_waiting = 0;
+   moment_before(0)->time = time;
+   const u64 before = moment_before(1)->time;
+   if (time <= before || time > before + STILL_AFTER) moments_known = 0;  // the game stood still, or another moment was loaded
+   if (moments_known < MOMENTS) moments_known++;
+}
 
 static int matches(const Level* level, const u8* original, int x, int y, int columns, int rows, int percent)
 {
@@ -390,6 +657,7 @@ void wide_compose(const u8* original, u16* finished)
    // A window over the score box must stay whole, so the box only moves while it is in plain view.
    const int move_box = in_level && matches(level, original, level->box_x - at, level->box_y, level->box_width, level->box_height, 100);
    const Picture* wanted = move_box ? &level->finished : &level->as_shown;
+   int different = 0;
    for (int y = 0; y < SCREEN_HEIGHT; y++)
       for (int x = 0; x < width; x++, finished++)
       {
@@ -397,8 +665,10 @@ void wide_compose(const u8* original, u16* finished)
          const int is_original = inside >= 0 && inside < SCREEN_WIDTH;
          const u8 colour = is_original ? original[y * SCREEN_WIDTH + inside] : 0;
          *finished = colour;
+         if (is_original && in_level) different += colour != level->as_shown.colour[y][x];
          if (!in_level || (is_original && colour != level->as_shown.colour[y][x])) continue;
          *finished = wanted->colour[y][x];
          if (new_colours && !wanted->covered[y][x] && (!is_original || shows_level(level, original, inside, y))) *finished = level->scenery[y][x];
       }
+   level_in_plain_view = move_box && different < PLAIN_LIMIT;
 }

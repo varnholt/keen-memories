@@ -36,6 +36,12 @@ constexpr bool ON_MAC = true;
 #else
 constexpr bool ON_MAC = false;
 #endif
+#ifdef SDL_PLATFORM_WINDOWS
+constexpr bool ON_WINDOWS = true;
+#else
+constexpr bool ON_WINDOWS = false;
+#endif
+constexpr int FIRST_WINDOW_WIDTH = 960, FIRST_WINDOW_HEIGHT = 740;  // until the game starts, see fit_window
 constexpr int REWIND_EVERY = 35;   // frames between two rewind points
 constexpr int REWIND_COUNT = 60;  // half a minute
 
@@ -47,8 +53,9 @@ struct Settings
    bool wide = true;
    int colour_set = 0;
    bool blend_dots = false;
-   bool square_pixels = false;
+   bool square_pixels = ON_WINDOWS;
    bool smooth = false;
+   bool smooth_motion = true;
    bool skip_start_screen = true;
    bool touch_buttons = false;
    int fast_speed = 4;
@@ -56,7 +63,7 @@ struct Settings
 
 SDL_Window* window;
 SDL_Renderer* renderer;
-SDL_Texture* texture;
+SDL_Texture *texture, *fine_texture;
 SDL_AudioStream* sound;
 SDL_Gamepad* gamepad;
 opl3_chip adlib;
@@ -65,11 +72,13 @@ u64 samples_made;
 u32 speaker_frequency;
 double speaker_phase;
 u32 picture[WIDEST * SCREEN_HEIGHT];
+u32 fine_picture[WIDEST * SCREEN_HEIGHT * FINER * FINER];  // see wide_compose_between
+u64 shown_time;  // the moment of the game that the screen should show
 int picture_width = SCREEN_WIDTH;
 Settings settings;
 // Browsers only keep what is in the save folder, so the original game goes there.
 char game_folder[1000], original_folder[1000], save_folder[1000];
-bool started_game, show_instruments, paused, fast, running = true, ask_reset_clock;
+bool started_game, show_instruments, paused, fast, running = true, jumped_in_time;
 u8* rewind_points[REWIND_COUNT];  // a ring, newest at rewind_newest
 int rewind_newest, rewind_filled;
 char message[200];
@@ -215,6 +224,7 @@ void each_setting(Visit visit)
    visit("blend_dots", settings.blend_dots);
    visit("square_pixels", settings.square_pixels);
    visit("smooth", settings.smooth);
+   visit("smooth_motion", settings.smooth_motion);
    visit("skip_start_screen", settings.skip_start_screen);
    visit("fast_speed", settings.fast_speed);
    visit("touch_buttons", settings.touch_buttons);
@@ -261,7 +271,7 @@ bool restore_snapshot(const u8* state)
    restart_sound();
    speaker_frequency = 0;
    samples_made = clock_now * SOUND_RATE / CLOCK_RATE;
-   ask_reset_clock = true;
+   jumped_in_time = true;
    if (sound) SDL_ClearAudioStream(sound);
    return true;
 }
@@ -427,6 +437,7 @@ void apply_picture_width()
 {
    const int width = settings.wide ? static_cast<int>(SCREEN_HEIGHT * 16.0f / 9.0f / pixel_shape() + 0.5f) : SCREEN_WIDTH;
    if (width != wide_width()) wide_set_width(width);
+   wide_set_smooth_motion(settings.smooth_motion);
 }
 
 void apply_colours()
@@ -443,11 +454,15 @@ void draw_picture(float top)
    const float room = static_cast<float>(height) - top;
    const float w = SDL_min(static_cast<float>(width), room * ratio), h = w / ratio;
    const SDL_FRect area = {(static_cast<float>(width) - w) / 2, top + (room - h) / 2, w, h};
-   SDL_SetTextureScaleMode(texture, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-   const SDL_Rect used = {0, 0, picture_width, SCREEN_HEIGHT};
-   const SDL_FRect source = {0, 0, static_cast<float>(picture_width), SCREEN_HEIGHT};
-   SDL_UpdateTexture(texture, &used, picture, picture_width * 4);
-   SDL_RenderTexture(renderer, texture, &source, &area);
+   const bool is_fine = settings.smooth_motion && !paused && !fast && video_draw_between(shown_time, fine_picture);
+   const int size = is_fine ? FINER : 1;
+   SDL_Texture* used_texture = is_fine ? fine_texture : texture;
+   SDL_SetTextureScaleMode(used_texture, settings.smooth ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+   const SDL_Rect used = {0, 0, picture_width * size, SCREEN_HEIGHT * size};
+   SDL_FRect source;
+   SDL_RectToFRect(&used, &source);
+   SDL_UpdateTexture(used_texture, &used, is_fine ? fine_picture : picture, used.w * 4);
+   SDL_RenderTexture(renderer, used_texture, &source, &area);
 }
 
 // --- menu bar -----------------------------------------------------------------------------
@@ -502,6 +517,7 @@ void view_menu()
    ImGui::MenuItem("Widescreen 16:9", nullptr, &settings.wide);
    ImGui::MenuItem("Square pixels", nullptr, &settings.square_pixels);
    ImGui::MenuItem("Smooth picture", nullptr, &settings.smooth);
+   ImGui::MenuItem("Smooth motion", nullptr, &settings.smooth_motion);
    ImGui::Separator();
    if (ImGui::MenuItem("Save a screenshot")) save_screenshot();
    ImGui::EndMenu();
@@ -628,9 +644,33 @@ float draw_interface()
    return height;
 }
 
+// Makes the window as large as the picture and the menu bar above it, so that nothing around them stays black.
+void fit_window(float menu_height)
+{
+   static bool done;
+   if (done || IN_BROWSER || settings.fullscreen || !menu_height) return;
+   done = true;
+   int width = 0, height = 0;
+   SDL_GetWindowSize(window, &width, &height);
+   SDL_Rect room;
+   if (width != FIRST_WINDOW_WIDTH || height != FIRST_WINDOW_HEIGHT || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room)) return;
+   const float density = SDL_GetWindowPixelDensity(window), ratio = static_cast<float>(wide_width()) / SCREEN_HEIGHT * pixel_shape();
+   // Whole multiples keep all pixels equally large. A part of the screen is left for the window's frame.
+   int size = 1;
+   const auto fits = [&](int times) {
+      const float high = static_cast<float>(SCREEN_HEIGHT * times);
+      return high * ratio <= static_cast<float>(room.w) * density * 0.95f && high + menu_height <= static_cast<float>(room.h) * density * 0.93f;
+   };
+   while (fits(size + 1)) size++;
+   const float high = static_cast<float>(SCREEN_HEIGHT * size);
+   SDL_SetWindowSize(window, static_cast<int>(high * ratio / density + 0.5f), static_cast<int>((high + menu_height) / density + 0.5f));
+   SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
+
 void draw()
 {
    const float top = draw_interface();
+   fit_window(top);
    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
    SDL_RenderClear(renderer);
    if (memory[0x449] == 0x0D)
@@ -760,6 +800,36 @@ void run_one_frame()
    if (frames % REWIND_EVERY == 0 && cheats_available())
       add_rewind_point();
 }
+
+// Lets the game catch up with the real time that has passed since the last picture. The screen sets the pace: it may
+// show 60, 90 or 144 pictures a second, while the game goes on with its 70.
+void follow_the_clock()
+{
+   constexpr double SECOND = 1000000000, LONGEST_STEP = SECOND / 10;
+   static u64 last;
+   static double usual_step = SECOND / 60, late;
+   const u64 now = SDL_GetTicksNS();
+   double step = last ? static_cast<double>(now - last) : 0;
+   last = now;
+   if (jumped_in_time || step > LONGEST_STEP)
+   {
+      jumped_in_time = false;
+      shown_time = clock_now;
+      step = late = 0;
+   }
+   else
+   {
+      // Pictures reach the screen evenly, even when this program is woken a little early or late.
+      usual_step += (step - usual_step) / 30;
+      late += step - usual_step;
+      step = usual_step + late / 10;
+      late -= late / 10;
+   }
+   if (paused) return;
+   shown_time += static_cast<u64>(SDL_max(step, 0.0) * CLOCK_RATE / SECOND) * static_cast<u64>(fast ? settings.fast_speed : 1);
+   while (running && !jumped_in_time && clock_now < shown_time) run_one_frame();
+   if (sound && SDL_GetAudioStreamQueued(sound) > SOUND_RATE * 4 / 5) SDL_ClearAudioStream(sound);
+}
 #ifdef PLAYER_TEST
 #include "../tests/player_test.inc"
 #endif
@@ -767,7 +837,7 @@ void run_one_frame()
 // The browser calls this whenever it wants a new picture, and the game catches up with the clock.
 void browser_frame()
 {
-   static u64 started, first_clock, settings_checked;
+   static u64 settings_checked;
    static int width, height;
    const int page_width = EM_ASM_INT({ return innerWidth; }), page_height = EM_ASM_INT({ return innerHeight; });
    if (page_width != width || page_height != height) SDL_SetWindowSize(window, width = page_width, height = page_height);
@@ -778,20 +848,10 @@ void browser_frame()
       return;
    }
    handle_events();
-   const u64 now = SDL_GetTicksNS();
-   if (paused || fast || ask_reset_clock || !started || now - started > (clock_now - first_clock) * 1000 / (CLOCK_RATE / 1000000) + 100000000)
-   {
-      ask_reset_clock = false;
-      started = now;
-      first_clock = clock_now;
-      for (int n = fast ? settings.fast_speed : 1; n && !paused; n--) run_one_frame();
-   }
-   else
-      while (running && !ask_reset_clock && started + (clock_now - first_clock) * 1000 / (CLOCK_RATE / 1000000) < now) run_one_frame();
-   if (sound && SDL_GetAudioStreamQueued(sound) > SOUND_RATE * 4 / 5) SDL_ClearAudioStream(sound);
+   follow_the_clock();
    draw();
    SDL_RenderPresent(renderer);
-   if (now > settings_checked + 2000000000)
+   if (const u64 now = SDL_GetTicksNS(); now > settings_checked + 2000000000)
    {
       // Closing a page gives no reliable last moment, so keep the settings saved all the time.
       static Settings saved;
@@ -811,7 +871,7 @@ void browser_frame()
 int main(int, char**)
 {
    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) return 1;
-   if (!SDL_CreateWindowAndRenderer("Keen Memories", 960, 740, SDL_WINDOW_RESIZABLE, &window, &renderer)) return 1;
+   if (!SDL_CreateWindowAndRenderer("Keen Memories", FIRST_WINDOW_WIDTH, FIRST_WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE, &window, &renderer)) return 1;
    SDL_snprintf(game_folder, sizeof game_folder, "%sgame", SDL_GetBasePath());
    SDL_snprintf(save_folder, sizeof save_folder, "%ssave", ON_MAC ? SDL_GetPrefPath(nullptr, "Keen Memories") : SDL_GetBasePath());
    SDL_CreateDirectory(save_folder);
@@ -824,6 +884,8 @@ int main(int, char**)
    if (IN_BROWSER) settings.fullscreen = false;  // a page may only do this after a click
    if (settings.fullscreen) set_fullscreen(true);
    texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDEST, SCREEN_HEIGHT);
+   fine_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, WIDEST * FINER, SCREEN_HEIGHT * FINER);
+   SDL_SetRenderVSync(renderer, 1);
    const SDL_AudioSpec format = {SDL_AUDIO_S16, 2, SOUND_RATE};
    sound = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, nullptr, nullptr);
    if (sound) SDL_ResumeAudioStreamDevice(sound);
@@ -858,34 +920,22 @@ int main(int, char**)
       SDL_RenderPresent(renderer);
       SDL_Delay(10);
    }
-   u64 started = SDL_GetTicksNS(), first_clock = clock_now;
    while (running)
    {
+      const u64 start = SDL_GetTicksNS();
       handle_events();
 #ifdef PLAYER_TEST
       player_test_step();
 #endif
-      for (int n = fast ? settings.fast_speed : 1; n && running && !paused; n--) run_one_frame();
+      follow_the_clock();
       draw();
 #ifdef PLAYER_TEST
       player_test_picture();
 #endif
       SDL_RenderPresent(renderer);
-      if (paused || fast || ask_reset_clock)
-      {
-         ask_reset_clock = false;
-         SDL_Delay(paused || fast ? 14 : 0);
-         started = SDL_GetTicksNS();
-         first_clock = clock_now;
-         continue;
-      }
-      const u64 due = started + (clock_now - first_clock) * 1000 / (CLOCK_RATE / 1000000);
-      const u64 now = SDL_GetTicksNS();
-      if (due > now)
-         SDL_DelayPrecise(due - now);
-      else if (now - due > 100000000)
-         started = now, first_clock = clock_now;  // the PC was busy: carry on from here
-      if (sound && SDL_GetAudioStreamQueued(sound) > SOUND_RATE * 4 / 5) SDL_ClearAudioStream(sound);
+      // Some screens do not make the program wait, for example while the window is hidden.
+      constexpr u64 SHORTEST = 1000000000 / 250;
+      if (const u64 took = SDL_GetTicksNS() - start; took < SHORTEST) SDL_DelayPrecise(SHORTEST - took);
    }
    save_settings();
    if (settings.real_instruments) save_instruments();
