@@ -29,8 +29,8 @@ constexpr ColourSet ready_made[] = {
             0x585256, 0x547AE0, 0x88DA48, 0x70D0F6, 0xF2744C, 0xEE6CDC, 0xFCD854, 0xFCFAF0}},
 };
 // The numbers of the sets are saved in the player's settings. Number 3 was the player's own set before VGA came.
-constexpr int READY_MADE = SDL_arraysize(ready_made), OWN = 3, VGA = 4, FIRST_OWN = 1;
-constexpr int menu_order[] = {0, 1, 2, VGA, OWN};
+constexpr int READY_MADE = SDL_arraysize(ready_made), ORIGINAL = 0, OWN = 3, VGA = 4, FIRST_OWN = 1;
+constexpr int menu_order[] = {ORIGINAL, 1, 2, VGA, OWN};
 
 const char* const colour_names[COLOURS] = {"Black", "Blue", "Green", "Cyan", "Red", "Magenta", "Brown", "Light grey",
    "Dark grey", "Light blue", "Light green", "Light cyan", "Light red", "Light magenta", "Yellow", "White"};
@@ -77,7 +77,7 @@ void colours_menu(int& chosen_set, bool& blend_dots)
    {
       if (!ImGui::MenuItem(set_at(i).name, nullptr, chosen_set == i)) continue;
       chosen_set = i;
-      if (i == VGA) blend_dots = true;  // half of the look
+      if (i == VGA || i == ORIGINAL) blend_dots = i == VGA;  // the dots are half of either look
    }
    if (ImGui::MenuItem("Edit my own...", nullptr, show_editor))
    {

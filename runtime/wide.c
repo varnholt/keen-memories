@@ -128,7 +128,12 @@ static TilePair tiles_at(int column, int row)
 }
 
 // Things to collect, doors and the like are tiles too.
-static int is_scenery(int front) { return !(property(FOREGROUND_KIND, front) & ~IN_FRONT); }
+// Poles are part of the scenery too: their tiles show the rock around the hole.
+static int is_scenery(int front)
+{
+   enum { POLE = 1 };
+   return (property(FOREGROUND_KIND, front) & ~IN_FRONT) <= POLE;
+}
 
 static void draw_tiles(Canvas canvas, int only_in_front)
 {

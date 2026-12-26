@@ -3,7 +3,7 @@
 #include <string.h>
 
 enum { ORIGINAL_COLOURS = 16, WHOLE = 8, MOST_PARTS = 3, LARGEST = 48, SQUARE = 4, PAIR = 2,
-       REACH = 5, ROUNDS = 2, FIRST_MARGIN = BLEND_REACH - ROUNDS * REACH };
+       REACH = 4, ROUNDS = 2, FIRST_MARGIN = BLEND_REACH - ROUNDS * REACH };
 
 // How many eighths of each original colour a new colour holds, the largest part first.
 typedef struct { u8 parts, colour[MOST_PARTS], amount[MOST_PARTS]; } Mixture;
@@ -23,10 +23,14 @@ typedef struct { u8 first, second, light[3]; } Halfway;
 static const Halfway halfway[] = {
    {2, 8, {40, 102, 54}}, {6, 8, {140, 86, 46}}, {0, 6, {94, 48, 24}}, {0, 8, {42, 38, 48}}, {7, 8, {130, 122, 120}},
    {2, 10, {82, 182, 54}}, {0, 1, {12, 18, 64}}, {1, 9, {48, 78, 176}}, {4, 6, {184, 74, 32}}, {0, 4, {84, 18, 22}},
-   {0, 2, {14, 72, 42}}, {0, 9, {38, 56, 128}}, {4, 8, {122, 52, 48}}, {0, 7, {84, 78, 84}}, {7, 15, {216, 210, 200}},
+   {0, 2, {22, 86, 34}}, {0, 9, {38, 56, 128}}, {4, 8, {122, 52, 48}}, {0, 7, {84, 78, 84}}, {7, 15, {216, 210, 200}},
    {8, 15, {170, 164, 162}}, {2, 6, {110, 126, 42}}, {6, 14, {228, 168, 62}}, {4, 14, {214, 120, 48}},
    {3, 5, {70, 72, 150}}, {11, 13, {186, 176, 248}}};
 enum { HALFWAYS = sizeof halfway / sizeof halfway[0] };
+
+// What a pixel is: part of a dot pattern, part of the drawing, a black line or another fixed pixel that no colour is mixed
+// across, or a pebble, that is a single dot on a plain area.
+enum { DOTTED, DRAWN, FIXED, PEBBLE };
 
 typedef struct
 {
@@ -34,7 +38,7 @@ typedef struct
    int width, height, used, halfways;
    const Halfway* between[HALFWAYS];  // those of the used colours
    u8 colour[ORIGINAL_COLOURS], position[ORIGINAL_COLOURS];  // the colours that occur, and where each is in that list
-   u8 drawn[LARGEST * LARGEST], line[LARGEST * LARGEST], lavender[LARGEST * LARGEST];
+   u8 kind[LARGEST * LARGEST], lavender[LARGEST * LARGEST];
    Mix mix[LARGEST * LARGEST];
    Light look[LARGEST * LARGEST];
 } Work;
@@ -65,17 +69,6 @@ static void find_used_colours(Work* work)
       if (is_used[halfway[i].first] && is_used[halfway[i].second]) work->between[work->halfways++] = &halfway[i];
 }
 
-static int is_row(const u8* at, int step, u8 colour) { return at[-step] == colour && at[0] == colour && at[step] == colour; }
-
-// Three in a row are a line, unless the next row but one is the same: that is how the plain rows between sparse dots look.
-static int is_line(const u8* at, int along, int across)
-{
-   const u8 colour = *at;
-   for (int shift = -along; shift <= along; shift += along)
-      if (is_row(at + shift, along, colour) && !is_row(at + shift - 2 * across, along, colour) && !is_row(at + shift + 2 * across, along, colour)) return 1;
-   return 0;
-}
-
 static int fills_square(const u8* at, int width)
 {
    for (int y = -1; y <= 0; y++)
@@ -87,7 +80,7 @@ static int fills_square(const u8* at, int width)
    return 0;
 }
 
-enum { DIRECTIONS = 8, LINE_LENGTH = 5, LIGHT_CYAN = 11, LIGHT_MAGENTA = 13 };
+enum { DIRECTIONS = 8, LINE_LENGTH = 6, LIGHT_CYAN = 11, LIGHT_MAGENTA = 13 };
 static const int step_x[DIRECTIONS] = {1, 1, 0, -1, -1, -1, 0, 1}, step_y[DIRECTIONS] = {0, 1, 1, 1, 0, -1, -1, -1};
 
 static int is_thin(const u8* at, int width)
@@ -138,34 +131,38 @@ static int is_lavender(const u8* at, int width)
    return at[-1] == other || at[1] == other || at[-width] == other || at[width] == other;
 }
 
-// Black or red on yellow, white or light cyan: signs and outlines. No mixture was made from colours that far apart.
-static int is_ink(const u8* at, int width)
+// The dots of a pattern stand alone: no pixel beside, above or below has their colour. Letters, leaves and lines hang together.
+static int is_alone(const u8* at, int width) { return at[-1] != *at && at[1] != *at && at[-width] != *at && at[width] != *at; }
+
+static int kind_of(const u8* at, int width)
 {
-   enum { BLACK = 0, RED = 4, YELLOW = 14, WHITE = 15, ENOUGH = 3 };
-   if (*at != BLACK && *at != RED) return 0;
-   int bright = 0;
+   enum { BLACK = 0, ENOUGH = 2 };
+   if (fills_square(at, width)) return *at == BLACK ? FIXED : DRAWN;
+   if (*at == BLACK && is_curve(at, width)) return FIXED;
+   int dots = 0;
+   for (int i = 0; i < DIRECTIONS; i++) dots += is_alone(at + step_y[i] * width + step_x[i], width);
+   if (dots >= ENOUGH) return DOTTED;
+   if (!is_alone(at, width)) return *at == BLACK ? FIXED : DRAWN;
+   int repeats[DIRECTIONS / 2] = {0}, ways = 0;  // the dots of a sparse pattern are two pixels apart, and not only in one line
    for (int i = 0; i < DIRECTIONS; i++)
    {
-      const u8 other = at[step_y[i] * width + step_x[i]];
-      bright += other == YELLOW || (*at == BLACK && (other == WHITE || other == LIGHT_CYAN));
+      const u8* other = at + (i % 2 ? 1 : 2) * (step_y[i] * width + step_x[i]);
+      repeats[i % (DIRECTIONS / 2)] |= *other == *at && is_alone(other, width);
    }
-   return bright >= ENOUGH;
+   for (int i = 0; i < DIRECTIONS / 2; i++) ways += repeats[i];
+   return ways >= ENOUGH ? DOTTED : PEBBLE;
 }
 
-// Black lines and areas are the drawing itself, and so are signs and the lines in the ice. They stay, and no colour is mixed across them.
 static void find_drawing(Work* work)
 {
-   enum { MARGIN = LINE_LENGTH };
+   enum { MARGIN = LINE_LENGTH - 1 };
    const int width = work->width;
    for (int y = MARGIN; y < work->height - MARGIN; y++)
       for (int x = MARGIN; x < width - MARGIN; x++)
       {
          const int at = y * width + x;
-         const u8* pixel = &work->picture[at];
-         work->drawn[at] = (u8)(fills_square(pixel, width) || is_curve(pixel, width));
-         work->line[at] = !*pixel && (work->drawn[at] || is_line(pixel, 1, width) || is_line(pixel, width, 1));
-         work->lavender[at] = is_lavender(pixel, width);
-         work->line[at] |= work->lavender[at] | is_ink(pixel, width);
+         work->lavender[at] = is_lavender(&work->picture[at], width);
+         work->kind[at] = (u8)(work->lavender[at] ? FIXED : kind_of(&work->picture[at], width));
       }
 }
 
@@ -196,7 +193,7 @@ static int count_square(const Work* work, int corner, int size, Mix* mix)
       for (int x = 0; x < size; x++)
       {
          const int at = corner + y * work->width + x;
-         if (!work->line[at]) mix->amount[work->position[work->picture[at]]]++, all++;
+         if (work->kind[at] == DOTTED) mix->amount[work->position[work->picture[at]]]++, all++;
       }
    for (int i = 0; all && i < work->used; i++) mix->amount[i] /= (float)all;
    return all;
@@ -209,20 +206,28 @@ static void set_own_colour(Work* work, int at)
    memset(&work->mix[at], 0, sizeof work->mix[at]);
    if (work->lavender[at]) work->mix[at].amount[work->position[LIGHT_CYAN]] = work->mix[at].amount[work->position[LIGHT_MAGENTA]] = 0.5f;
    else work->mix[at].amount[work->position[work->picture[at]]] = 1;
-   work->look[at] = look_of(work, &work->mix[at]);
+}
+
+// Stays visible, but softer.
+static void set_pebble(Work* work, int at)
+{
+   static const float SOFTENED = 0.4f;
+   for (int i = 0; i < DIRECTIONS; i++)
+      work->mix[at].amount[work->position[work->picture[at + step_y[i] * work->width + step_x[i]]]] += (1 - SOFTENED) / DIRECTIONS;
+   work->mix[at].amount[work->position[work->picture[at]]] += SOFTENED;
 }
 
 // Of all 4 x 4 squares that hold a pixel the most even one lies on the pixel's own side of any edge. Two by two pixels of
 // an even pattern always hold the same mixture, so dots alone do not make a square uneven.
 static void mix_squares(Work* work)
 {
-   enum { FAR_FROM_MIDDLE = 2, HOLE = 60, NOT_ITS_OWN = 4000, LETTER = 65 * 65 };
+   enum { FAR_FROM_MIDDLE = 2, HOLE = 60, NOT_ITS_OWN = 4000 };
    static Spread pairs[LARGEST * LARGEST];
    static Mix squares[LARGEST * LARGEST];
    static float uneven[LARGEST * LARGEST];
    const int width = work->width, height = work->height;
-   for (int y = 2; y < height - 3; y++)
-      for (int x = 2; x < width - 3; x++)
+   for (int y = 5; y < height - 6; y++)
+      for (int x = 5; x < width - 6; x++)
       {
          Mix mix;
          const float weight = (float)count_square(work, y * width + x, PAIR, &mix) / (PAIR * PAIR);
@@ -230,8 +235,8 @@ static void mix_squares(Work* work)
          pairs[y * width + x] = (Spread){weight, look.red * weight, look.green * weight, look.blue * weight,
                                          (squared(look.red) + squared(look.green) + squared(look.blue)) * weight};
       }
-   for (int y = 2; y < height - SQUARE - 1; y++)
-      for (int x = 2; x < width - SQUARE - 1; x++)
+   for (int y = 5; y < height - SQUARE - 4; y++)
+      for (int x = 5; x < width - SQUARE - 4; x++)
       {
          const int corner = y * width + x;
          Spread all = {0};
@@ -248,8 +253,13 @@ static void mix_squares(Work* work)
       for (int x = FIRST_MARGIN; x < width - FIRST_MARGIN; x++)
       {
          const int at = y * width + x, own = work->position[work->picture[at]];
-         set_own_colour(work, at);
-         if (work->line[at]) continue;
+         if (work->kind[at] == PEBBLE) set_pebble(work, at);
+         else set_own_colour(work, at);
+         if (work->kind[at] != DOTTED)
+         {
+            work->look[at] = look_of(work, &work->mix[at]);
+            continue;
+         }
          float least = 1e9f;
          int best = at;
          for (int row = 0; row < SQUARE; row++)
@@ -260,11 +270,8 @@ static void mix_squares(Work* work)
                if (squares[corner].amount[own] < 0.05f) unfit += NOT_ITS_OWN;
                if (unfit < least) least = unfit, best = corner;
             }
-         const Light look = look_of(work, &squares[best]);
-         if (work->drawn[at] && difference(work->look[at], look) > LETTER) continue;  // letters, blades of grass, metal edges
-         work->drawn[at] = 0;
-         work->mix[at] = squares[best];
-         work->look[at] = look;
+         if (squares[best].amount[own] > 0) work->mix[at] = squares[best];
+         work->look[at] = look_of(work, &work->mix[at]);
       }
 }
 
@@ -272,7 +279,7 @@ static void mix_squares(Work* work)
 static void smooth(Work* work, int margin)
 {
    enum { NEAR_STEPS = 256, ALIKE = 22, FURTHEST = 9 * ALIKE * ALIKE };
-   static const float WIDTH_OF_BELL = 2.2f, LEAST = 0.03f;
+   static const float WIDTH_OF_BELL = 1.9f, LEAST = 0.03f;
    static struct { int x, y; float weight; } neighbours[(2 * REACH + 1) * (2 * REACH + 1)];
    static int count;
    static float alike[NEAR_STEPS + 1];
@@ -296,14 +303,14 @@ static void smooth(Work* work, int margin)
          const int at = y * width + x;
          float all = 0;
          mixed[at] = work->mix[at];
-         if (work->line[at]) continue;
+         if (work->kind[at] >= FIXED) continue;
          memset(&mixed[at], 0, sizeof mixed[at]);
          const Light look = work->look[at];
          Mix sum = {0};
          for (int n = 0; n < count; n++)
          {
             const int other = at + offsets[n];
-            if (work->line[other]) continue;
+            if (work->kind[other] >= FIXED) continue;
             const float apart = difference(look, work->look[other]);
             if (apart >= FURTHEST) continue;
             const float weight = neighbours[n].weight * alike[(int)(apart * ((float)NEAR_STEPS / FURTHEST))];
@@ -322,20 +329,6 @@ static void smooth(Work* work, int margin)
          work->mix[at] = mixed[at];
          work->look[at] = look_of(work, &mixed[at]);
       }
-}
-
-// A pebble: a pixel whose colour hardly occurs around it and does not repeat. It stays visible, but softer.
-static void keep_pebble(Work* work, int at)
-{
-   static const float FEW = 0.1f, SOFTENED = 0.4f;
-   const u8* pixel = &work->picture[at];
-   const int width = work->width, own = work->position[*pixel];
-   const int repeats[] = {2, -2, 2 * width, -2 * width, width + 1, width - 1, -width + 1, -width - 1};
-   if (work->line[at] || work->drawn[at] || work->mix[at].amount[own] >= FEW) return;
-   for (int i = 0; i < 8; i++)
-      if (pixel[repeats[i]] == *pixel) return;
-   for (int i = 0; i < work->used; i++) work->mix[at].amount[i] *= 1 - SOFTENED;
-   work->mix[at].amount[own] += SOFTENED;
 }
 
 // Eighths give few shades with clean borders, like drawn pixels.
@@ -378,7 +371,6 @@ void blend_patterns(const u8* picture, int width, int height, u16* result)
       for (int x = BLEND_REACH; x < width - BLEND_REACH; x++)
       {
          const int at = y * width + x;
-         if (!is_plain) keep_pebble(&work, at);
          *result++ = is_plain ? picture[at] : colour_of(&work, &work.mix[at]);
       }
 }
