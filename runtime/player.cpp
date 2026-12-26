@@ -579,7 +579,11 @@ void help_menu()
    ImGui::TextUnformatted("Gamepad: stick or d-pad, A jump, B pogo, X shoot,\nY status, Start game menu, LB rewind, RB fast");
    ImGui::TextDisabled(gamepad ? "Gamepad connected" : "No gamepad connected");
    ImGui::Separator();
-   if (ImGui::MenuItem("Touch buttons on the screen", nullptr, &settings.touch_buttons)) touch_release(send_key);
+   if (ImGui::MenuItem("Touch buttons on the screen", nullptr, &settings.touch_buttons))
+   {
+      touch_release(send_key);
+      message_until = 0;  // the hint about the buttons would cover them
+   }
    ImGui::EndMenu();
 }
 
