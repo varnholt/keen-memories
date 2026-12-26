@@ -1,5 +1,5 @@
 // Runs the game without a window, as fast as possible, and saves chosen pictures.
-// headless GAME SAVE FRAMES [key:frame:scancode_hex | shot:frame:file.ppm | adlib:file.txt | wide:width | blend:1 | colour:number:rrggbb]...
+// headless GAME SAVE FRAMES [key:frame:scancode_hex | shot:frame:file.ppm | adlib:file.txt | wide:width | blend:1 | motion:1 | colour:number:rrggbb]...
 #include "machine.h"
 #include "wide.h"
 #include <stdio.h>
@@ -25,6 +25,7 @@ int main(int argc, char** argv)
    for (int a = 4; a < argc; a++)
    {
       if (!strncmp(argv[a], "adlib:", 6)) adlib_log = fopen(argv[a] + 6, "w");
+      if (!strncmp(argv[a], "motion:", 7)) wide_set_smooth_motion(atoi(argv[a] + 7));
       if (!strncmp(argv[a], "wide:", 5)) wide_set_width(atoi(argv[a] + 5));
       if (!strncmp(argv[a], "blend:", 6)) wide_set_new_colours(atoi(argv[a] + 6));
       unsigned number, colour;

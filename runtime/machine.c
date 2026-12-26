@@ -225,7 +225,7 @@ int machine_load_state(const u8* from)
    state_at = (u8*)from + sizeof open;
    visit_machine(restore);
    wide_remember_level();
-   wide_picture_shown();
+   wide_picture_shown(clock_now);
    key_count = 0;
    clock_event = 0;
    return 1;

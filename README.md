@@ -81,6 +81,8 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 - Quick save (F8), quick load (F12), rewind, pause, and fast forward while Tab is held
 - Widescreen 16:9, can be switched off in the View menu: shows more of the level at the sides, nothing is stretched. Enemies wake up a little
   earlier, so that none stands still in view. Menus and the title keep their original size.
+- Smooth motion, can be switched off in the View menu: the original moves everything 35 times a second. This draws the
+  positions in between, for every picture of the screen. Speed and rules stay the same; the picture is about 30 ms later.
 - Colours: the original EGA ones, two richer sets, or your own set, edited while the game runs. Dotted patterns in the
   scenery can be blended into the colours they stand for. The drawings stay the original ones.
 - Touch buttons for tablets and phones, switched on in the Controls menu

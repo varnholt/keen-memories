@@ -2,7 +2,7 @@
 #pragma once
 #include "cpu.h"
 
-enum { CLOCK_RATE = 6000000, SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, WIDEST = 427 };
+enum { CLOCK_RATE = 6000000, SCREEN_WIDTH = 320, SCREEN_HEIGHT = 200, WIDEST = 427, FINER = 3 };
 
 typedef struct
 {
@@ -32,6 +32,7 @@ u8 video_port_in(u16 port);
 void video_port_out(u16 port, u8 value);
 void video_latch_start(void);
 void video_draw(u32* pixels);
+int video_draw_between(u64 time, u32* pixels);  // see wide_compose_between
 void video_set_colours(const u32 colours[16]);  // what the screen shows for the 16 colours of the card
 u64 video_next_retrace(void);
 
