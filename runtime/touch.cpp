@@ -18,6 +18,7 @@ const Button BUTTONS[] = {
    {"Shoot", SDL_SCANCODE_SPACE, 1.5f, 3.6f, 0.9f},
    {"Enter", SDL_SCANCODE_RETURN, 3.4f, 3.4f, 0.7f},
    {"Esc", SDL_SCANCODE_ESCAPE, 1.1f, 5.4f, 0.6f},
+   {"Yes", SDL_SCANCODE_Y, 2.7f, 5.2f, 0.6f},  // the game asks before it ends or replaces a game
 };
 constexpr int BUTTON_COUNT = SDL_arraysize(BUTTONS);
 constexpr int PAD = BUTTON_COUNT;
