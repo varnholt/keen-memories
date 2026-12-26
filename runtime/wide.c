@@ -28,7 +28,7 @@ enum { BACKGROUND_SPEED = 0x192, BACKGROUND_NEXT = 0x6A2, FOREGROUND_NEXT = 0x39
 enum { SPRITE_X = 0, SPRITE_Y = 2, SPRITE_WIDTH = 4, SPRITE_HEIGHT = 6, SPRITE_NUMBER = 8, SPRITE_START = 10, SPRITE_PLANE_SIZE = 12, SPRITE_WHITE = 14, SPRITE_NEXT = 30 };
 enum { OBJECT_ACTIVE = 2, OBJECT_REACT = 4, OBJECT_X = 10, OBJECT_Y = 12, OBJECT_SHAPE = 0x1E, OBJECT_LAYER = 0x20, OBJECT_TILE_LEFT = 0x2C,
        OBJECT_TILE_TOP = 0x2E, OBJECT_TILE_RIGHT = 0x30, OBJECT_TILE_BOTTOM = 0x32, OBJECT_SPRITE = 0x46, OBJECT_NEXT = 0x48 };
-enum { FIRST_SPRITE = 0x7C, SPRITE_TABLE_ENTRY = 18, SCORE_BOX = 0xFD };
+enum { FIRST_SPRITE = 0x7C, SPRITE_TABLE_ENTRY = 18, SCORE_BOX = 0xFD, DEMO_SIGN = 0x81 };
 
 typedef struct
 {
@@ -346,6 +346,9 @@ typedef struct
    Image image;
 } Placed;
 
+// Something that belongs to the screen and not to the level. The game moves it after the camera, in rough steps.
+typedef struct { int is_shown, x, y, shift; Image image; } Overlay;  // x and y are places on the screen, in pixels
+
 typedef struct
 {
    u64 time;
@@ -355,8 +358,7 @@ typedef struct
    TilePair tiles[TILE_ROWS][TILE_COLUMNS];
    int count;
    Placed placed[PLACED_LIMIT];
-   int has_box, box_x, box_y;  // on the screen, in pixels
-   Image box;
+   Overlay score_box, demo_sign;
 } Moment;
 
 static Moment moments[MOMENTS];  // a ring, newest at newest_moment
@@ -401,16 +403,24 @@ static void place(Moment* moment, int layer, int sprite, int object, Image image
       placed->from_x = placed->at_x, placed->from_y = placed->at_y;
 }
 
-static void remember_moment(const Level* level, int left, int top, Range range)
+static Overlay overlay_at(int x, int y, int shift, Image image, Overlay before)
+{
+   enum { ROUGHNESS = 2 };
+   const int is_same = before.is_shown && abs(x - before.x) <= ROUGHNESS && abs(y - before.y) <= ROUGHNESS;
+   return (Overlay){1, is_same ? before.x : x, is_same ? before.y : y, shift, image};
+}
+
+static void remember_moment(int left, int top, Range range)
 {
    newest_moment = (newest_moment + 1) % MOMENTS;
    Moment* moment = &moments[newest_moment];
+   const Overlay score_box = moment_before(1)->score_box, demo_sign = moment_before(1)->demo_sign;
    moment_waiting = 1;
    moment->left = left, moment->top = top, moment->range = range, moment->count = 0;
    moment->first_column = (left >> 8) - TILE_MARGIN, moment->first_row = (top >> 8) - TILE_MARGIN;
    for (int row = 0; row < TILE_ROWS; row++)
       for (int column = 0; column < TILE_COLUMNS; column++) moment->tiles[row][column] = tiles_at(moment->first_column + column, moment->first_row + row);
-   moment->has_box = 0;
+   moment->score_box.is_shown = moment->demo_sign.is_shown = 0;
    for (int layer = 0; layer < LAYERS; layer++)
    {
       int object = get(PLAYER), sprite = get(SPRITE_LAYERS + 2 * layer);
@@ -420,8 +430,15 @@ static void remember_moment(const Level* level, int left, int top, Range range)
          if (!get(object + OBJECT_ACTIVE) && get(object + OBJECT_LAYER) == layer && image_of_sleeper(object, &image)) place(moment, layer, 0, object, image);
       }
       for (int n = 0; sprite && n < SPRITE_LIMIT; n++, sprite = get(sprite + SPRITE_NEXT))
-         if (get(sprite + SPRITE_NUMBER) != SCORE_BOX) place(moment, layer, sprite, object_of_sprite(sprite), image_of_sprite(sprite));
-         else moment->has_box = 1, moment->box = image_of_sprite(sprite), moment->box_x = level->box_x - level->original_at, moment->box_y = level->box_y;
+      {
+         const Image image = image_of_sprite(sprite);
+         const int number = get(sprite + SPRITE_NUMBER), shift = shift_of_image(number, get(sprite + SPRITE_START));
+         const int x = image.x - get(CAMERA_X) / UNITS_PER_PIXEL, y = image.y - get(CAMERA_Y) / UNITS_PER_PIXEL;
+         // The box sits in the corner of the wide picture, the sign in the middle.
+         if (number == SCORE_BOX) moment->score_box = overlay_at(x + shift, y, shift, image, score_box);
+         else if (number == DEMO_SIGN) moment->demo_sign = overlay_at(x + shift + (width - SCREEN_WIDTH) / 2, y, shift, image, demo_sign);
+         else place(moment, layer, sprite, object_of_sprite(sprite), image);
+      }
    }
 }
 
@@ -552,7 +569,10 @@ int wide_compose_between(u64 time, u16* finished)
       for (int x = 0; x < canvas.width; x++)
          if (canvas.left + x < from->range.left * FINER || canvas.left + x >= from->range.right * FINER)
             for (int y = 0; y < canvas.height; y++) finished[y * canvas.width + x] = 0;
-   if (from->has_box) put_fine_image(canvas, from->box, canvas.left + from->box_x * FINER, canvas.top + from->box_y * FINER);
+   const Overlay overlays[] = {from->demo_sign, from->score_box};
+   for (int i = 0; i < 2; i++)
+      if (overlays[i].is_shown)
+         put_fine_image(canvas, overlays[i].image, canvas.left + (overlays[i].x - overlays[i].shift) * FINER, canvas.top + overlays[i].y * FINER);
    return 1;
 }
 
@@ -594,7 +614,7 @@ void wide_remember_level(void)
       // Where the wide picture is free to follow the camera, take the camera's exact place. The card shows a rougher one.
       const int margin = (width - SCREEN_WIDTH) / 2, is_free = left == camera_x - margin;
       const int exact_left = is_free ? get(CAMERA_X) - margin * UNITS_PER_PIXEL : left * UNITS_PER_PIXEL;
-      remember_moment(level, exact_left, get(CAMERA_Y), range);
+      remember_moment(exact_left, get(CAMERA_Y), range);
    }
 }
 
