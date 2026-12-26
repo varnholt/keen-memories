@@ -526,7 +526,7 @@ void view_menu()
 void colour_menu()
 {
    if (!ImGui::BeginMenu("Colours")) return;
-   colours_menu(settings.colour_set);
+   colours_menu(settings.colour_set, settings.blend_dots);
    ImGui::Separator();
    ImGui::MenuItem("Blend dotted scenery", nullptr, &settings.blend_dots);
    ImGui::EndMenu();

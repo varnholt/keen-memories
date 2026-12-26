@@ -25,8 +25,12 @@ constexpr ColourSet ready_made[] = {
              0x54545A, 0x4A6CDC, 0x60DC4C, 0x68D4F8, 0xF46C4C, 0xF068DE, 0xFFD648, 0xFCFAF0}},
    {"Soft", {0x08080E, 0x1E2C70, 0x268434, 0x248C96, 0x88221C, 0x8C2882, 0xA6622C, 0xA4A29C,
              0x565456, 0x5268BE, 0x68CE54, 0x78D6F0, 0xE87054, 0xE86ED6, 0xF6D05C, 0xF8F6EC}},
+   {"VGA", {0x08060E, 0x16287C, 0x248C2C, 0x188496, 0x9E221A, 0x922888, 0xBA6E2A, 0xB0A89E,
+            0x585256, 0x547AE0, 0x88DA48, 0x70D0F6, 0xF2744C, 0xEE6CDC, 0xFCD854, 0xFCFAF0}},
 };
-constexpr int OWN = SDL_arraysize(ready_made), FIRST_OWN = 1;
+// The numbers of the sets are saved in the player's settings. Number 3 was the player's own set before VGA came.
+constexpr int READY_MADE = SDL_arraysize(ready_made), OWN = 3, VGA = 4, FIRST_OWN = 1;
+constexpr int menu_order[] = {0, 1, 2, VGA, OWN};
 
 const char* const colour_names[COLOURS] = {"Black", "Blue", "Green", "Cyan", "Red", "Magenta", "Brown", "Light grey",
    "Dark grey", "Light blue", "Light green", "Light cyan", "Light red", "Light magenta", "Yellow", "White"};
@@ -35,7 +39,7 @@ ColourSet own = {"My own", {}};
 char own_path[1200];
 bool show_editor;
 
-const ColourSet& set_at(int index) { return index >= 0 && index < OWN ? ready_made[index] : own; }
+const ColourSet& set_at(int index) { return index >= 0 && index < OWN ? ready_made[index] : index == VGA ? ready_made[READY_MADE - 1] : own; }
 
 void copy_to_own(int index) { SDL_memcpy(own.colours, ready_made[index].colours, sizeof own.colours); }
 
@@ -67,10 +71,14 @@ bool edit_colour(int index)
 }
 }  // namespace
 
-void colours_menu(int& chosen_set)
+void colours_menu(int& chosen_set, bool& blend_dots)
 {
-   for (int i = 0; i <= OWN; i++)
-      if (ImGui::MenuItem(set_at(i).name, nullptr, chosen_set == i)) chosen_set = i;
+   for (const int i : menu_order)
+   {
+      if (!ImGui::MenuItem(set_at(i).name, nullptr, chosen_set == i)) continue;
+      chosen_set = i;
+      if (i == VGA) blend_dots = true;  // half of the look
+   }
    if (ImGui::MenuItem("Edit my own...", nullptr, show_editor))
    {
       show_editor = !show_editor;
@@ -94,7 +102,7 @@ void colours_window(int& chosen_set)
       ImGui::Separator();
       ImGui::AlignTextToFramePadding();
       ImGui::TextUnformatted("Start again from");
-      for (int i = 0; i < OWN; i++)
+      for (int i = 0; i < READY_MADE; i++)
       {
          ImGui::SameLine();
          if (!ImGui::Button(ready_made[i].name)) continue;
