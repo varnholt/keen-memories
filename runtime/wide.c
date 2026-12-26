@@ -128,7 +128,12 @@ static TilePair tiles_at(int column, int row)
 }
 
 // Things to collect, doors and the like are tiles too.
-static int is_scenery(int front) { return !(property(FOREGROUND_KIND, front) & ~IN_FRONT); }
+// Poles are part of the scenery too: their tiles show the rock around the hole.
+static int is_scenery(int front)
+{
+   enum { POLE = 1 };
+   return (property(FOREGROUND_KIND, front) & ~IN_FRONT) <= POLE;
+}
 
 static void draw_tiles(Canvas canvas, int only_in_front)
 {
@@ -233,7 +238,7 @@ static void blacken_outside(Canvas canvas, Range range)
          for (int y = 0; y < SCREEN_HEIGHT; y++) canvas.pixels[y * canvas.stride + x] = 0, canvas.covered[y * canvas.stride + x] = 1;
 }
 
-enum { SURROUNDINGS = 3, CACHED_TILES = 8192 };
+enum { SURROUNDINGS = 3, CACHED_TILES = 16384 };
 typedef struct
 {
    TilePair tiles[SURROUNDINGS * SURROUNDINGS];  // the tile and the ones around it
@@ -257,6 +262,7 @@ static void colour_tile(ColouredTile* tile)
 }
 
 // Levels are built from few combinations, so each is coloured once and then found again.
+static int newly_coloured;
 static const ColouredTile* coloured_tile(TilePair tiles[SURROUNDINGS * SURROUNDINGS])
 {
    static ColouredTile cache[CACHED_TILES];
@@ -281,8 +287,30 @@ static const ColouredTile* coloured_tile(TilePair tiles[SURROUNDINGS * SURROUNDI
       tile->used = 1;
       count++;
       colour_tile(tile);
+      newly_coloured++;
    }
    return tile;
+}
+
+static const ColouredTile* coloured_tile_at(int column, int row)
+{
+   TilePair tiles[SURROUNDINGS * SURROUNDINGS];
+   for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
+   return coloured_tile(tiles);
+}
+
+// Colouring takes time. A few tiles outside the view are done with every picture, so that they are ready when they come into it.
+static void colour_ahead(int first_column, int last_column, int first_row, int last_row)
+{
+   enum { AHEAD = 3, AT_ONCE = 2 };
+   newly_coloured = 0;
+   for (int distance = 1; distance <= AHEAD; distance++)
+   {
+      for (int row = first_row - distance; row <= last_row + distance; row++)
+         for (int side = 0; side < 2 && newly_coloured < AT_ONCE; side++) coloured_tile_at(side ? last_column + distance : first_column - distance, row);
+      for (int column = first_column - distance; column <= last_column + distance; column++)
+         for (int side = 0; side < 2 && newly_coloured < AT_ONCE; side++) coloured_tile_at(column, side ? last_row + distance : first_row - distance);
+   }
 }
 
 static void colour_scenery(Level* level, int left, int top)
@@ -291,15 +319,14 @@ static void colour_scenery(Level* level, int left, int top)
    for (int row = top / TILE; row <= (top + SCREEN_HEIGHT - 1) / TILE; row++)
       for (int column = left < 0 ? 0 : left / TILE; column <= (left + width - 1) / TILE; column++)
       {
-         TilePair tiles[SURROUNDINGS * SURROUNDINGS];
-         for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
-         const ColouredTile* tile = coloured_tile(tiles);
+         const ColouredTile* tile = coloured_tile_at(column, row);
          for (int i = 0; i < TILE * TILE; i++)
          {
             const int x = column * TILE + i % TILE - left, y = row * TILE + i / TILE - top;
             if (x >= 0 && x < width && y >= 0 && y < SCREEN_HEIGHT) level->scenery[y][x] = tile->colours[i];
          }
       }
+   colour_ahead(left / TILE, (left + width - 1) / TILE, top / TILE, (top + SCREEN_HEIGHT - 1) / TILE);
 }
 
 static Canvas canvas_of(Picture* picture, int left, int top)
