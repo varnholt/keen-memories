@@ -131,6 +131,35 @@ static int is_lavender(const u8* at, int width)
    return at[-1] == other || at[1] == other || at[-width] == other || at[width] == other;
 }
 
+static int is_row(const u8* at, int step) { return at[-step] == *at && at[0] == *at && at[step] == *at; }
+
+// A thin black outline, also when black dots touch it: three in a row, and the next row but one is different on both sides.
+// In dark grey walls black is not an outline but the deepest shadow.
+static int is_outline(const u8* at, int width)
+{
+   enum { BLACK = 0, DARK_GREY = 8 };
+   int has_colour = 0;
+   for (int i = 0; i < DIRECTIONS; i++)
+   {
+      const u8 other = at[step_y[i] * width + step_x[i]];
+      has_colour |= other != BLACK && other != DARK_GREY;
+   }
+   if (!has_colour) return 0;
+   for (int upright = 0; upright < 2; upright++)
+   {
+      const int along = upright ? width : 1, across = upright ? 1 : width;
+      for (int shift = -along; shift <= along; shift += along)
+      {
+         const u8* middle = at + shift;
+         if (*middle != BLACK || !is_row(middle, along)) continue;
+         const int before = middle[-2 * across - along] == BLACK && middle[-2 * across] == BLACK && middle[-2 * across + along] == BLACK;
+         const int after = middle[2 * across - along] == BLACK && middle[2 * across] == BLACK && middle[2 * across + along] == BLACK;
+         if (!before && !after) return 1;
+      }
+   }
+   return 0;
+}
+
 // The dots of a pattern stand alone: no pixel beside, above or below has their colour. Letters, leaves and lines hang together.
 static int is_alone(const u8* at, int width) { return at[-1] != *at && at[1] != *at && at[-width] != *at && at[width] != *at; }
 
@@ -138,7 +167,7 @@ static int kind_of(const u8* at, int width)
 {
    enum { BLACK = 0, ENOUGH = 2 };
    if (fills_square(at, width)) return *at == BLACK ? FIXED : DRAWN;
-   if (*at == BLACK && is_curve(at, width)) return FIXED;
+   if (*at == BLACK && (is_curve(at, width) || is_outline(at, width))) return FIXED;
    int dots = 0;
    for (int i = 0; i < DIRECTIONS; i++) dots += is_alone(at + step_y[i] * width + step_x[i], width);
    if (dots >= ENOUGH) return DOTTED;
