@@ -32,10 +32,6 @@ jobs:
             os: ubuntu-24.04
             result: Keen4-linux.tar.gz
             run: build/headless
-          - name: macos
-            os: macos-latest
-            result: Keen4-macos.zip
-            run: build/headless
           - name: web
             os: ubuntu-24.04
             result: build/Keen4.html
@@ -46,7 +42,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -128,6 +124,23 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # GitHub is sometimes short of Macs, so nothing else waits for this one.
+  build-mac:
+    strategy:
+      matrix:
+        include:
+          - name: macos
+            os: macos-latest
+            result: Keen4-macos.zip
+            run: build/headless
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps: *build-steps
+
   # The README links to these files, so their names stay the same.
   publish:
     needs: build
@@ -146,7 +159,7 @@ jobs:
           mkdir Keen4
           mv Keen4-windows Keen4/Keen4
           (cd Keen4 && zip -qr ../Keen4-windows.zip Keen4)
-          files="Keen4-windows.zip Keen4-macos/Keen4-macos.zip Keen4-linux/Keen4-linux.tar.gz Keen4-web/Keen4.html"
+          files="Keen4-windows.zip Keen4-linux/Keen4-linux.tar.gz Keen4-web/Keen4.html"
           if gh release view latest > /dev/null 2>&1; then
             gh api --silent -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true
             gh release upload latest $files --clobber
@@ -154,6 +167,21 @@ jobs:
             gh release create latest $files --target "$GITHUB_SHA" --latest --title "Keen Memories" \
               --notes "Built from the newest version of the main branch. The original game is not included."
           fi
+
+  publish-mac:
+    needs: [build-mac, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Keen4-macos
+
+      - name: Replace the download
+        run: gh release upload latest Keen4-macos.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   play-online:
     needs: build
