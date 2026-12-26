@@ -36,6 +36,12 @@ constexpr bool ON_MAC = true;
 #else
 constexpr bool ON_MAC = false;
 #endif
+#ifdef SDL_PLATFORM_WINDOWS
+constexpr bool ON_WINDOWS = true;
+#else
+constexpr bool ON_WINDOWS = false;
+#endif
+constexpr int FIRST_WINDOW_WIDTH = 960, FIRST_WINDOW_HEIGHT = 740;  // until the game starts, see fit_window
 constexpr int REWIND_EVERY = 35;   // frames between two rewind points
 constexpr int REWIND_COUNT = 60;  // half a minute
 
@@ -47,7 +53,7 @@ struct Settings
    bool wide = true;
    int colour_set = 0;
    bool blend_dots = false;
-   bool square_pixels = false;
+   bool square_pixels = ON_WINDOWS;
    bool smooth = false;
    bool smooth_motion = true;
    bool skip_start_screen = true;
@@ -638,9 +644,33 @@ float draw_interface()
    return height;
 }
 
+// Makes the window as large as the picture and the menu bar above it, so that nothing around them stays black.
+void fit_window(float menu_height)
+{
+   static bool done;
+   if (done || IN_BROWSER || settings.fullscreen || !menu_height) return;
+   done = true;
+   int width = 0, height = 0;
+   SDL_GetWindowSize(window, &width, &height);
+   SDL_Rect room;
+   if (width != FIRST_WINDOW_WIDTH || height != FIRST_WINDOW_HEIGHT || !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window), &room)) return;
+   const float density = SDL_GetWindowPixelDensity(window), ratio = static_cast<float>(wide_width()) / SCREEN_HEIGHT * pixel_shape();
+   // Whole multiples keep all pixels equally large. A part of the screen is left for the window's frame.
+   int size = 1;
+   const auto fits = [&](int times) {
+      const float high = static_cast<float>(SCREEN_HEIGHT * times);
+      return high * ratio <= static_cast<float>(room.w) * density * 0.95f && high + menu_height <= static_cast<float>(room.h) * density * 0.93f;
+   };
+   while (fits(size + 1)) size++;
+   const float high = static_cast<float>(SCREEN_HEIGHT * size);
+   SDL_SetWindowSize(window, static_cast<int>(high * ratio / density + 0.5f), static_cast<int>((high + menu_height) / density + 0.5f));
+   SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
+
 void draw()
 {
    const float top = draw_interface();
+   fit_window(top);
    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
    SDL_RenderClear(renderer);
    if (memory[0x449] == 0x0D)
@@ -841,7 +871,7 @@ void browser_frame()
 int main(int, char**)
 {
    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) return 1;
-   if (!SDL_CreateWindowAndRenderer("Keen Memories", 960, 740, SDL_WINDOW_RESIZABLE, &window, &renderer)) return 1;
+   if (!SDL_CreateWindowAndRenderer("Keen Memories", FIRST_WINDOW_WIDTH, FIRST_WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE, &window, &renderer)) return 1;
    SDL_snprintf(game_folder, sizeof game_folder, "%sgame", SDL_GetBasePath());
    SDL_snprintf(save_folder, sizeof save_folder, "%ssave", ON_MAC ? SDL_GetPrefPath(nullptr, "Keen Memories") : SDL_GetBasePath());
    SDL_CreateDirectory(save_folder);
