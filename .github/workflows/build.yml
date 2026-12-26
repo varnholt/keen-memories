@@ -28,9 +28,13 @@ jobs:
             os: windows-latest
             result: Keen4
             run: build/headless.exe
-          - name: steam-deck
+          - name: linux
             os: ubuntu-24.04
-            result: Keen4-steam-deck.tar.gz
+            result: Keen4-linux.tar.gz
+            run: build/headless
+          - name: macos
+            os: macos-latest
+            result: Keen4-macos.zip
             run: build/headless
           - name: web
             os: ubuntu-24.04
@@ -70,14 +74,18 @@ jobs:
           version: 6.0.1
 
       - name: Set up Ninja
-        if: runner.os == 'Linux'
+        if: runner.os != 'Windows'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build
+          if [ "$RUNNER_OS" = macOS ]; then
+            command -v ninja || brew install ninja
+          else
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
 
       # SDL finds these when it is configured and loads them when the game starts.
       - name: Get the libraries for picture, sound and controls
-        if: matrix.name == 'steam-deck'
+        if: matrix.name == 'linux'
         run: >
           sudo apt-get install -y libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
           libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev
@@ -87,7 +95,8 @@ jobs:
         run: |
           case "${{ matrix.name }}" in
             windows) cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ;;
-            steam-deck) cmake -S . -B build -G Ninja ;;
+            linux) cmake -S . -B build -G Ninja ;;
+            macos) cmake -S . -B build -G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 ;;
             web) emcmake cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ;;
           esac
 
@@ -101,9 +110,16 @@ jobs:
           grep -q "picture hash $EXPECTED" result.txt
 
       # The download is a zip file, which forgets that Keen4 is a program. The archive inside remembers it.
-      - name: Pack for the Steam Deck
-        if: matrix.name == 'steam-deck'
+      - name: Pack for Linux
+        if: matrix.name == 'linux'
         run: tar -czf ${{ matrix.result }} Keen4
+
+      - name: Check and pack the Mac app
+        if: matrix.name == 'macos'
+        run: |
+          codesign --verify --strict --verbose Keen4/Keen4.app
+          lipo Keen4/Keen4.app/Contents/MacOS/Keen4 -verify_arch arm64 x86_64
+          ditto -c -k --keepParent Keen4/Keen4.app ${{ matrix.result }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -111,3 +127,56 @@ jobs:
           path: ${{ matrix.result }}
           if-no-files-found: error
           retention-days: 30
+
+  # The README links to these files, so their names stay the same.
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+
+      - name: Replace the downloads
+        run: |
+          mkdir Keen4
+          mv Keen4-windows Keen4/Keen4
+          (cd Keen4 && zip -qr ../Keen4-windows.zip Keen4)
+          files="Keen4-windows.zip Keen4-macos/Keen4-macos.zip Keen4-linux/Keen4-linux.tar.gz Keen4-web/Keen4.html"
+          if gh release view latest > /dev/null 2>&1; then
+            gh api --silent -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true
+            gh release upload latest $files --clobber
+          else
+            gh release create latest $files --target "$GITHUB_SHA" --latest --title "Keen Memories" \
+              --notes "Built from the newest version of the main branch. The original game is not included."
+          fi
+
+  play-online:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Keen4-web
+          path: site
+
+      - name: Make it the front page
+        run: mv site/Keen4.html site/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

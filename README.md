@@ -2,7 +2,7 @@
 
 Plays your own copy of Commander Keen 4 on today's computers. Unofficial fan project.
 
-Runs the original DOS program (EGA version 1.4) in an app for Windows, the Steam Deck and the browser.
+Runs the original DOS program (EGA version 1.4) in an app for Windows, macOS, Linux, the Steam Deck and the browser.
 The game logic is the original machine code, instruction by instruction.
 Only the PC around it is replaced: DOS, the EGA card, the keyboard, the timer and the sound chips.
 
@@ -10,6 +10,25 @@ No game files are included, neither here nor in the finished app, and nothing de
 The app gets the game when it starts for the first time.
 
 [How the game works](docs/how-the-game-works.md) describes the rules, physics, timings, enemies and levels.
+
+## Play
+
+**[Play in the browser](https://varnholt.github.io/keen-memories/)**, on a computer, tablet or phone. The page has about 45 MB.
+
+Or download the app:
+
+| System | File |
+| --- | --- |
+| Windows | [Keen4-windows.zip](https://github.com/varnholt/keen-memories/releases/download/latest/Keen4-windows.zip) |
+| macOS 11 or newer, Apple and Intel | [Keen4-macos.zip](https://github.com/varnholt/keen-memories/releases/download/latest/Keen4-macos.zip) |
+| Linux and Steam Deck | [Keen4-linux.tar.gz](https://github.com/varnholt/keen-memories/releases/download/latest/Keen4-linux.tar.gz) |
+| Browser, without internet | [Keen4.html](https://github.com/varnholt/keen-memories/releases/download/latest/Keen4.html), save it and open it with a double click |
+
+Unpack the file and start `Keen4`. The files are always built from the newest version of the code.
+Linux needs to be about as new as Ubuntu 24.04.
+
+The Mac app is not registered with Apple, so macOS blocks the first start. Allow it under
+System Settings, Privacy & Security, "Open Anyway".
 
 ## Building
 
@@ -20,13 +39,13 @@ You need Python 3, Git, CMake, Ninja and clang.
 3. `cmake --build build --target player`
 
 The finished folder is `Keen4`. It can be copied anywhere. Saved games, settings and screenshots go to
-its `save` folder. To share the app, leave out `save` and the `KEEN4E.EXE` and `.CK4` files in `game`.
+its `save` folder, on a Mac to `Library/Application Support/Keen Memories`. To share the app, leave out `save` and the `KEEN4E.EXE` and `.CK4` files in `game`.
 
 ## First start
 
 The original game files are not in the finished folder. The first start shows a screen with two choices:
 
-- "Download and play" gets the shareware game (0.6 MB). This uses `curl`, which Windows and SteamOS bring along.
+- "Download and play" gets the shareware game (0.6 MB). This uses `curl`, which Windows, macOS and SteamOS bring along.
 - "Use my own copy" takes the zip file, or `KEEN4E.EXE` with the other files next to it. They can also be dropped onto the window.
 
 The files are recognized by their content and kept in the `game` folder. Only version 1.4 EGA works.
@@ -39,20 +58,20 @@ The result is one file, `build/web/Keen4.html`, that opens with a double click. 
 
 ### On the Steam Deck
 
-On Linux, leave out the two compiler options in step 2. SDL needs its development packages first, listed in `.github/workflows/build.yml`.
+On Linux and macOS, leave out the two compiler options in step 2. On Linux, SDL needs its development packages first, listed in `.github/workflows/build.yml`.
 
 To play on the Deck:
 
-1. In desktop mode, copy `Keen4-steam-deck.tar.gz` to the Deck and unpack it in the home folder.
+1. In desktop mode, copy `Keen4-linux.tar.gz` to the Deck and unpack it in the home folder.
 2. In Steam, choose "Add a Non-Steam Game", then "Browse", and pick the file `Keen4` in the unpacked folder.
 3. Start it from the library in gaming mode. It opens in full screen. Touch the screen to see the menu bar.
 
 ### On GitHub
 
-Every push builds the Windows, Steam Deck and browser versions. They are at the bottom of the run's page under "Artifacts".
-The Steam Deck download is a zip file with the `.tar.gz` inside.
+Every push builds all versions. Those of the main branch replace the downloads and the online version under "Play".
+Those of a pull request are at the bottom of the run's page under "Artifacts".
 Each build plays the game's demos and must draw exactly the same pictures as the reference.
-The artifacts contain nothing of the original game.
+The files contain nothing of the original game.
 
 ## Extras
 
@@ -64,6 +83,7 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
   earlier, so that none stands still in view. Menus and the title keep their original size.
 - Colours: the original EGA ones, two richer sets, or your own set, edited while the game runs. Dotted patterns in the
   scenery can be blended into the colours they stand for. The drawings stay the original ones.
+- Touch buttons for tablets and phones, switched on in the Controls menu
 - Full screen (F11), 4:3 or square pixels, smooth picture, screenshots
 - Volume, and gamepad support
 - Music played with real instruments, or as on the AdLib card (Sound menu). Each instrument can be changed.
@@ -87,6 +107,7 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 | `runtime/inflate.c` | unpacks zip files |
 | `runtime/cheats.cpp` | the cheats |
 | `runtime/colours.cpp` | the colour sets and their editor |
+| `runtime/touch.cpp` | the touch buttons |
 | `runtime/band.cpp` | the music with real instruments |
 
 Everything runs on one virtual clock, so the same key presses always give the same pictures.

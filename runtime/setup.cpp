@@ -79,7 +79,7 @@ void open_file_chooser()
    SDL_ShowOpenFileDialog(on_file_chosen, nullptr, window, filters, SDL_arraysize(filters), nullptr, false);
 }
 
-// Windows and SteamOS both bring the program "curl".
+// Windows, macOS and SteamOS all bring the program "curl".
 void start_curl()
 {
    char program[400] = "curl";
