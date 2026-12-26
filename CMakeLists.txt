@@ -38,7 +38,7 @@ if(BUILD_PLAYER)
    target_include_directories(interface PUBLIC ${IMGUI} ${IMGUI}/backends ${DEPENDENCIES}/opl3 ${DEPENDENCIES}/tsf)
    target_link_libraries(interface PUBLIC SDL3::SDL3-static)
 
-   set(PLAYER runtime/player.cpp runtime/setup.cpp runtime/game_files.cpp runtime/inflate.c runtime/cheats.cpp runtime/colours.cpp runtime/band.cpp)
+   set(PLAYER runtime/player.cpp runtime/setup.cpp runtime/game_files.cpp runtime/inflate.c runtime/cheats.cpp runtime/colours.cpp runtime/touch.cpp runtime/band.cpp)
    set(INSTRUMENTS ${DEPENDENCIES}/gugs/GeneralUser-GS.sf2)
    set(FONT ${IMGUI}/misc/fonts/Roboto-Medium.ttf)
 endif()
@@ -54,15 +54,23 @@ if(BUILD_PLAYER AND EMSCRIPTEN)
 elseif(BUILD_PLAYER)
    # The finished folder. The program puts the original game and the saved games there when it runs.
    set(PACKAGE ${CMAKE_SOURCE_DIR}/Keen4)
-   add_executable(player WIN32 ${PLAYER})
+   set(GAME_FOLDER ${PACKAGE}/game)
+   add_executable(player WIN32 MACOSX_BUNDLE ${PLAYER})
    target_link_libraries(player keen4 interface)
    set_target_properties(player PROPERTIES OUTPUT_NAME Keen4 RUNTIME_OUTPUT_DIRECTORY ${PACKAGE})
-   if(UNIX)
+   if(APPLE)
+      set(GAME_FOLDER $<TARGET_BUNDLE_CONTENT_DIR:player>/Resources/game)
+      set_target_properties(player PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "Keen Memories" MACOSX_BUNDLE_GUI_IDENTIFIER io.github.varnholt.keen-memories)
+   elseif(UNIX)
       target_link_options(player PRIVATE -static-libgcc -static-libstdc++ -s)
    endif()
    add_custom_command(TARGET player POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E make_directory ${PACKAGE}/game
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${INSTRUMENTS} ${PACKAGE}/game/instruments.sf2
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FONT} ${PACKAGE}/game/font.ttf
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPENDENCIES}/gugs/documentation/LICENSE.txt ${PACKAGE}/game/instruments-license.txt)
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${GAME_FOLDER}
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${INSTRUMENTS} ${GAME_FOLDER}/instruments.sf2
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FONT} ${GAME_FOLDER}/font.ttf
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${DEPENDENCIES}/gugs/documentation/LICENSE.txt ${GAME_FOLDER}/instruments-license.txt)
+   if(APPLE)
+      # Macs refuse to start an app that was changed after it was signed.
+      add_custom_command(TARGET player POST_BUILD COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:player>)
+   endif()
 endif()

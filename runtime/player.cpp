@@ -13,6 +13,7 @@ extern "C"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
+#include "touch.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #ifdef __EMSCRIPTEN__
@@ -29,6 +30,12 @@ constexpr bool IN_BROWSER = true;
 #else
 constexpr bool IN_BROWSER = false;
 #endif
+// A Mac app may not write into itself, so it keeps everything in the player's Library folder.
+#ifdef SDL_PLATFORM_MACOS
+constexpr bool ON_MAC = true;
+#else
+constexpr bool ON_MAC = false;
+#endif
 constexpr int REWIND_EVERY = 35;   // frames between two rewind points
 constexpr int REWIND_COUNT = 60;  // half a minute
 
@@ -43,6 +50,7 @@ struct Settings
    bool square_pixels = false;
    bool smooth = false;
    bool skip_start_screen = true;
+   bool touch_buttons = false;
    int fast_speed = 4;
 };
 
@@ -209,6 +217,7 @@ void each_setting(Visit visit)
    visit("smooth", settings.smooth);
    visit("skip_start_screen", settings.skip_start_screen);
    visit("fast_speed", settings.fast_speed);
+   visit("touch_buttons", settings.touch_buttons);
 }
 
 void load_settings()
@@ -569,6 +578,12 @@ void help_menu()
    ImGui::Separator();
    ImGui::TextUnformatted("Gamepad: stick or d-pad, A jump, B pogo, X shoot,\nY status, Start game menu, LB rewind, RB fast");
    ImGui::TextDisabled(gamepad ? "Gamepad connected" : "No gamepad connected");
+   ImGui::Separator();
+   if (ImGui::MenuItem("Touch buttons on the screen", nullptr, &settings.touch_buttons))
+   {
+      touch_release(send_key);
+      message_until = 0;  // the hint about the buttons would cover them
+   }
    ImGui::EndMenu();
 }
 
@@ -598,6 +613,7 @@ float draw_interface()
       height = settings.fullscreen ? 0 : ImGui::GetWindowSize().y;
       ImGui::EndMainMenuBar();
    }
+   if (settings.touch_buttons) touch_draw();
    instrument_window();
    colours_window(settings.colour_set);
    if (SDL_GetTicks() < message_until)
@@ -671,18 +687,28 @@ void handle_key(const SDL_KeyboardEvent& key)
    }
 }
 
+// Said once, to players who touch the screen and may not know about the buttons.
+void suggest_touch_buttons()
+{
+   static bool said;
+   if (!said && !settings.touch_buttons) say("The Controls menu has touch buttons");
+   said = true;
+}
+
 void handle_events()
 {
    SDL_Event event;
    while (SDL_PollEvent(&event))
    {
+      if (settings.touch_buttons && touch_event(event, window, send_key)) continue;
       ImGui_ImplSDL3_ProcessEvent(&event);
       switch (event.type)
       {
          case SDL_EVENT_QUIT: running = false; break;
          case SDL_EVENT_MOUSE_MOTION: mouse_moved = SDL_GetTicks(); break;
          case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: handle_key(event.key); break;
-         case SDL_EVENT_WINDOW_FOCUS_LOST: release_all_keys(); break;
+         case SDL_EVENT_WINDOW_FOCUS_LOST: touch_release(send_key); release_all_keys(); break;
+         case SDL_EVENT_FINGER_DOWN: suggest_touch_buttons(); break;
          case SDL_EVENT_GAMEPAD_ADDED: if (!gamepad) gamepad = SDL_OpenGamepad(event.gdevice.which); break;
          case SDL_EVENT_GAMEPAD_REMOVED:
             if (gamepad && SDL_GetGamepadID(gamepad) == event.gdevice.which) SDL_CloseGamepad(gamepad), gamepad = nullptr;
@@ -787,9 +813,12 @@ int main(int, char**)
    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) return 1;
    if (!SDL_CreateWindowAndRenderer("Keen Memories", 960, 740, SDL_WINDOW_RESIZABLE, &window, &renderer)) return 1;
    SDL_snprintf(game_folder, sizeof game_folder, "%sgame", SDL_GetBasePath());
-   SDL_snprintf(save_folder, sizeof save_folder, "%ssave", SDL_GetBasePath());
+   SDL_snprintf(save_folder, sizeof save_folder, "%ssave", ON_MAC ? SDL_GetPrefPath(nullptr, "Keen Memories") : SDL_GetBasePath());
    SDL_CreateDirectory(save_folder);
-   SDL_snprintf(original_folder, sizeof original_folder, "%s%s", IN_BROWSER ? save_folder : game_folder, IN_BROWSER ? "/game" : "");
+   if (IN_BROWSER || ON_MAC)
+      SDL_snprintf(original_folder, sizeof original_folder, "%s/game", save_folder);
+   else
+      SDL_strlcpy(original_folder, game_folder, sizeof original_folder);
    settings.fullscreen = SDL_getenv("SteamDeck") != nullptr;  // until the player chooses otherwise
    load_settings();
    if (IN_BROWSER) settings.fullscreen = false;  // a page may only do this after a click
