@@ -101,6 +101,7 @@ Everything is in the menu bar at the top. In full screen, move the mouse to see 
 | `runtime/video.c` | the EGA card |
 | `runtime/wide.c` | the 16:9 picture, drawn from the level, tiles and sprites in the game's memory |
 | `runtime/blend.c` | finds dotted patterns in the scenery and blends them |
+| `runtime/worker.c` | does this on another processor core, so that no picture has to wait for it |
 | `runtime/processor.c` | the processor: carries out the original program |
 | `runtime/dos.c` | the DOS services the game uses |
 | `runtime/player.cpp` | window, sound, controls and the menu bar |

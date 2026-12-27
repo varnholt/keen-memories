@@ -4,6 +4,7 @@
 #include "wide.h"
 #include "blend.h"
 #include "program.h"
+#include "worker.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -238,32 +239,67 @@ static void blacken_outside(Canvas canvas, Range range)
          for (int y = 0; y < SCREEN_HEIGHT; y++) canvas.pixels[y * canvas.stride + x] = 0, canvas.covered[y * canvas.stride + x] = 1;
 }
 
-enum { SURROUNDINGS = 3, CACHED_TILES = 16384 };
+enum { SURROUNDINGS = 3, SURROUNDED = SURROUNDINGS * TILE, CACHED_TILES = 16384, MOST_ORDERS = 512 };
+typedef enum { UNKNOWN, ORDERED, COLOURED } Progress;
 typedef struct
 {
    TilePair tiles[SURROUNDINGS * SURROUNDINGS];  // the tile and the ones around it
-   int used;
+   Progress progress;
    u16 colours[TILE * TILE];
 } ColouredTile;
 
-// Patterns go on from tile to tile, so the new colours of a tile also depend on its neighbours.
-static void colour_tile(ColouredTile* tile)
+// Colouring takes time, so a worker does it. It only sees its order, never the game's memory or the finished tiles.
+typedef struct
 {
-   enum { SIZE = SURROUNDINGS * TILE };
-   u8 picture[SIZE * SIZE] = {0};
-   const Canvas canvas = {picture, NULL, 0, 0, SIZE, SIZE, SIZE};
+   u8 picture[SURROUNDED * SURROUNDED];
+   u16 colours[TILE * TILE];
+   ColouredTile* tile;
+} Order;
+static Order orders[MOST_ORDERS];
+static unsigned ordered, collected;
+
+static void carry_out(unsigned number)
+{
+   Order* order = &orders[number % MOST_ORDERS];
+   blend_patterns(order->picture, SURROUNDED, SURROUNDED, order->colours);
+}
+
+static void collect_finished(void)
+{
+   for (const unsigned done = worker_done(); collected != done; collected++)
+   {
+      const Order* order = &orders[collected % MOST_ORDERS];
+      memcpy(order->tile->colours, order->colours, sizeof order->colours);
+      order->tile->progress = COLOURED;
+   }
+}
+
+static void wait_for_all(void)
+{
+   worker_wait();
+   collect_finished();
+}
+
+// Patterns go on from tile to tile, so the new colours of a tile also depend on its neighbours.
+static void order_colours(ColouredTile* tile)
+{
+   if (ordered - collected == MOST_ORDERS) wait_for_all();
+   Order* order = &orders[ordered++ % MOST_ORDERS];
+   order->tile = tile;
+   memset(order->picture, 0, sizeof order->picture);
+   const Canvas canvas = {order->picture, NULL, 0, 0, SURROUNDED, SURROUNDED, SURROUNDED};
    for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++)
    {
       const int x = i % SURROUNDINGS * TILE, y = i / SURROUNDINGS * TILE;
       if (tile->tiles[i].back != NO_TILE) put_tile(canvas, get(BACKGROUND_TILES + 2 * tile->tiles[i].back), 0, 0, x, y);
       if (tile->tiles[i].front != NO_TILE) put_tile(canvas, get(FOREGROUND_TILES + 2 * tile->tiles[i].front), 1, 0, x, y);
    }
-   blend_patterns(picture, SIZE, SIZE, tile->colours);
+   tile->progress = ORDERED;
+   worker_add(carry_out);
 }
 
 // Levels are built from few combinations, so each is coloured once and then found again.
-static int newly_coloured;
-static const ColouredTile* coloured_tile(TilePair tiles[SURROUNDINGS * SURROUNDINGS])
+static const ColouredTile* find_tile(TilePair tiles[SURROUNDINGS * SURROUNDINGS])
 {
    static ColouredTile cache[CACHED_TILES];
    static int count;
@@ -275,58 +311,70 @@ static const ColouredTile* coloured_tile(TilePair tiles[SURROUNDINGS * SURROUNDI
    }
    if (count > CACHED_TILES / 2)
    {
+      wait_for_all();
       memset(cache, 0, sizeof cache);
       count = 0;
    }
    slot = (slot ^ slot >> 15) % CACHED_TILES;
-   while (cache[slot].used && memcmp(cache[slot].tiles, tiles, sizeof cache[slot].tiles)) slot = (slot + 1) % CACHED_TILES;
+   while (cache[slot].progress && memcmp(cache[slot].tiles, tiles, sizeof cache[slot].tiles)) slot = (slot + 1) % CACHED_TILES;
    ColouredTile* tile = &cache[slot];
-   if (!tile->used)
+   if (tile->progress == UNKNOWN)
    {
       memcpy(tile->tiles, tiles, sizeof tile->tiles);
-      tile->used = 1;
       count++;
-      colour_tile(tile);
-      newly_coloured++;
+      order_colours(tile);
    }
    return tile;
 }
 
-static const ColouredTile* coloured_tile_at(int column, int row)
+static const ColouredTile* find_tile_at(int column, int row)
 {
    TilePair tiles[SURROUNDINGS * SURROUNDINGS];
    for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) tiles[i] = tiles_at(column + i % SURROUNDINGS - 1, row + i / SURROUNDINGS - 1);
-   return coloured_tile(tiles);
+   return find_tile(tiles);
 }
 
-// Colouring takes time. A few tiles outside the view are done with every picture, so that they are ready when they come into it.
+// A few tiles outside the view are done with every picture, so that they are ready when they come into it.
+// The left and right come first, levels are mostly walked through sideways.
 static void colour_ahead(int first_column, int last_column, int first_row, int last_row)
 {
-   enum { AHEAD = 3, AT_ONCE = 2 };
-   newly_coloured = 0;
+   enum { AHEAD = 3, FEW = 4, MANY = 24 };  // tiles in the view must not wait long behind these
+   const unsigned limit = collected + (worker_is_beside() ? MANY : FEW);
    for (int distance = 1; distance <= AHEAD; distance++)
-   {
       for (int row = first_row - distance; row <= last_row + distance; row++)
-         for (int side = 0; side < 2 && newly_coloured < AT_ONCE; side++) coloured_tile_at(side ? last_column + distance : first_column - distance, row);
+         for (int side = 0; side < 2 && (int)(limit - ordered) > 0; side++) find_tile_at(side ? last_column + distance : first_column - distance, row);
+   for (int distance = 1; distance <= AHEAD; distance++)
       for (int column = first_column - distance; column <= last_column + distance; column++)
-         for (int side = 0; side < 2 && newly_coloured < AT_ONCE; side++) coloured_tile_at(column, side ? last_row + distance : first_row - distance);
-   }
+         for (int side = 0; side < 2 && (int)(limit - ordered) > 0; side++) find_tile_at(column, side ? last_row + distance : first_row - distance);
 }
 
 static void colour_scenery(Level* level, int left, int top)
 {
+   enum { NEW_SCENE = 64 };  // so many unknown tiles are not scrolling, but another place
+   const int first_column = left < 0 ? 0 : left / TILE, last_column = (left + width - 1) / TILE;
+   const int first_row = top / TILE, last_row = (top + SCREEN_HEIGHT - 1) / TILE;
+   if (!smooth_motion) worker_give_time();
+   collect_finished();
+   const unsigned before = ordered;
+   for (int row = first_row; row <= last_row; row++)
+      for (int column = first_column; column <= last_column; column++) find_tile_at(column, row);
+   if (ordered - before > NEW_SCENE) wait_for_all();
+
+   int missing = 0;
    memset(level->scenery, 0, sizeof level->scenery);
-   for (int row = top / TILE; row <= (top + SCREEN_HEIGHT - 1) / TILE; row++)
-      for (int column = left < 0 ? 0 : left / TILE; column <= (left + width - 1) / TILE; column++)
+   for (int row = first_row; row <= last_row; row++)
+      for (int column = first_column; column <= last_column; column++)
       {
-         const ColouredTile* tile = coloured_tile_at(column, row);
+         const ColouredTile* tile = find_tile_at(column, row);
+         missing += tile->progress != COLOURED;
          for (int i = 0; i < TILE * TILE; i++)
          {
             const int x = column * TILE + i % TILE - left, y = row * TILE + i / TILE - top;
-            if (x >= 0 && x < width && y >= 0 && y < SCREEN_HEIGHT) level->scenery[y][x] = tile->colours[i];
+            if (x < 0 || x >= width || y < 0 || y >= SCREEN_HEIGHT) continue;
+            level->scenery[y][x] = tile->progress == COLOURED ? tile->colours[i] : level->finished.colour[y][x];
          }
       }
-   colour_ahead(left / TILE, (left + width - 1) / TILE, top / TILE, (top + SCREEN_HEIGHT - 1) / TILE);
+   if (!missing || worker_is_beside()) colour_ahead(left / TILE, last_column, first_row, last_row);
 }
 
 static Canvas canvas_of(Picture* picture, int left, int top)
@@ -509,7 +557,8 @@ static void draw_fine_tiles(FineCanvas canvas, const Moment* moment, int only_in
          {
             TilePair around[SURROUNDINGS * SURROUNDINGS];
             for (int i = 0; i < SURROUNDINGS * SURROUNDINGS; i++) around[i] = moment->tiles[row + i / SURROUNDINGS - 1][column + i % SURROUNDINGS - 1];
-            scenery = coloured_tile(around)->colours;
+            const ColouredTile* tile = find_tile(around);
+            if (tile->progress == COLOURED) scenery = tile->colours;
          }
          if (!only_in_front)
          {
@@ -576,6 +625,8 @@ int wide_compose_between(u64 time, u16* finished)
    const int left = between(from->left, to->left, part, whole), top = between(from->top, to->top, part, whole);
    const FineCanvas canvas = {finished, fine(left), fine(top), width * FINER, SCREEN_HEIGHT * FINER};
    memset(finished, 0, sizeof *finished * (size_t)(canvas.width * canvas.height));
+   if (new_colours) worker_give_time();
+   collect_finished();
    draw_fine_tiles(canvas, from, 0);
    for (int i = 0, layer = 0; layer < LAYERS; layer++)
    {

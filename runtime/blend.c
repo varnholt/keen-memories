@@ -1,5 +1,6 @@
 #include "blend.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 enum { ORIGINAL_COLOURS = 16, WHOLE = 8, MOST_PARTS = 3, LARGEST = 48, SQUARE = 4, PAIR = 2,
@@ -8,7 +9,7 @@ enum { ORIGINAL_COLOURS = 16, WHOLE = 8, MOST_PARTS = 3, LARGEST = 48, SQUARE = 
 // How many eighths of each original colour a new colour holds, the largest part first.
 typedef struct { u8 parts, colour[MOST_PARTS], amount[MOST_PARTS]; } Mixture;
 static Mixture mixtures[MOST_COLOURS];
-static int colours = ORIGINAL_COLOURS;
+static atomic_int colours = ORIGINAL_COLOURS;  // the worker adds new ones while the picture is drawn
 
 typedef struct { float red, green, blue; } Light;
 typedef struct { float amount[ORIGINAL_COLOURS]; } Mix;  // by position in the list of used colours
