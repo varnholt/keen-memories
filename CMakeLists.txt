@@ -8,8 +8,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_library(keen4 STATIC
-   runtime/program.c runtime/machine.c runtime/video.c runtime/dos.c runtime/wide.c runtime/blend.c runtime/processor.c)
+   runtime/program.c runtime/machine.c runtime/video.c runtime/dos.c runtime/wide.c runtime/blend.c runtime/worker.c runtime/processor.c)
 target_include_directories(keen4 PUBLIC runtime)
+if(NOT EMSCRIPTEN)
+   find_package(Threads REQUIRED)
+   target_link_libraries(keen4 PUBLIC Threads::Threads)
+endif()
 if(UNIX AND NOT EMSCRIPTEN)
    target_link_libraries(keen4 PUBLIC m)
 endif()
